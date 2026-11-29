@@ -145,6 +145,14 @@ public class GoogleComputeProviderTests
     }
 
     [Test]
+    public void ExistingVmsAreReusedWhateverTheirState()
+    {
+        Assert.That(GoogleComputeProvider.CanReuse(null), Is.False);
+        Assert.That(GoogleComputeProvider.CanReuse(JObject.Parse("""{"status":"TERMINATED"}""")), Is.True, "a stopped VM is started, not recreated");
+        Assert.That(GoogleComputeProvider.CanReuse(JObject.Parse("""{"status":"RUNNING"}""")), Is.True);
+    }
+
+    [Test]
     public void MissingVmIsNullStatus()
     {
         Assert.That(GoogleComputeProvider.StatusFromInstance(null, 7801), Is.Null);

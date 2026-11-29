@@ -7,7 +7,7 @@ using SwarmUI.Utils;
 namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 
 /// <summary>Trades a service account key for short-lived Google access tokens: signs a JWT with the key, posts it to the token endpoint, and caches the result until shortly before it expires.</summary>
-public class GoogleTokenSource : IDisposable
+public class GoogleTokenSource
 {
     /// <summary>OAuth scope for Compute Engine, Cloud Run and Cloud Billing calls.</summary>
     public const string Scope = "https://www.googleapis.com/auth/cloud-platform";
@@ -164,11 +164,5 @@ public class GoogleTokenSource : IDisposable
     static string Base64Url(byte[] data)
     {
         return Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
-    /// <summary>Releases the gate.</summary>
-    public void Dispose()
-    {
-        Gate.Dispose();
     }
 }

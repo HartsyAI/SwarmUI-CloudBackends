@@ -148,18 +148,25 @@ public class GoogleComputeApi
     public async Task<List<JObject>> ListManagedInstancesAsync(CancellationToken cancel = default)
     {
         string filter = Uri.EscapeDataString($"labels.{ManagedLabelKey}={ManagedLabelValue}");
-        JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/aggregated/instances?filter={filter}", null, cancel);
         List<JObject> result = [];
-        if (resp?["items"] is JObject items)
+        string pageToken = null;
+        do
         {
-            foreach (KeyValuePair<string, JToken> scope in items)
+            string query = $"/aggregated/instances?filter={filter}" + (pageToken is null ? "" : $"&pageToken={Uri.EscapeDataString(pageToken)}");
+            JToken resp = await Api.ApiAsync(HttpMethod.Get, query, null, cancel);
+            if (resp?["items"] is JObject items)
             {
-                if (scope.Value?["instances"] is JArray instances)
+                foreach (KeyValuePair<string, JToken> scope in items)
                 {
-                    result.AddRange(instances.OfType<JObject>());
+                    if (scope.Value?["instances"] is JArray instances)
+                    {
+                        result.AddRange(instances.OfType<JObject>());
+                    }
                 }
             }
+            pageToken = resp?["nextPageToken"]?.ToString();
         }
+        while (!string.IsNullOrEmpty(pageToken));
         return result;
     }
 
@@ -170,9 +177,18 @@ public class GoogleComputeApi
     /// <param name="cancel">Cancels the request.</param>
     public async Task EnsureFirewallAsync(string ruleName, int port, string sourceRanges, CancellationToken cancel = default)
     {
+        string[] wanted = sourceRanges.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         JToken existing = await Api.ApiAsync(HttpMethod.Get, $"/global/firewalls/{ruleName}", null, cancel, allowNotFound: true);
         if (existing is not null)
         {
+            HashSet<string> current = new((existing["sourceRanges"] as JArray ?? []).Select(r => r.ToString()), StringComparer.Ordinal);
+            if (current.SetEquals(wanted))
+            {
+                return;
+            }
+            Logs.Info($"[Google Compute] Updating firewall rule '{ruleName}' to sources {string.Join(", ", wanted)}.");
+            JToken patchOp = await Api.ApiAsync(HttpMethod.Patch, $"/global/firewalls/{ruleName}", new JObject { ["sourceRanges"] = new JArray(wanted) }, cancel);
+            await WaitForOperationAsync("/global", patchOp as JObject, cancel);
             return;
         }
         JObject rule = new()
@@ -181,7 +197,7 @@ public class GoogleComputeApi
             ["network"] = $"projects/{ProjectId}/global/networks/default",
             ["direction"] = "INGRESS",
             ["allowed"] = new JArray(new JObject { ["IPProtocol"] = "tcp", ["ports"] = new JArray(port.ToString()) }),
-            ["sourceRanges"] = new JArray(sourceRanges.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+            ["sourceRanges"] = new JArray(wanted),
             ["targetTags"] = new JArray(NetworkTag)
         };
         JToken op = await Api.ApiAsync(HttpMethod.Post, "/global/firewalls", rule, cancel);

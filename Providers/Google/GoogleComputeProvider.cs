@@ -200,7 +200,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         if (!string.IsNullOrWhiteSpace(persistedId) && TrySplitKey(persistedId, out (string Zone, string Name) remembered))
         {
             JObject inst = await Api.GetInstanceAsync(remembered.Zone, remembered.Name, cancel);
-            if (inst is not null && inst["status"]?.ToString() != "TERMINATED")
+            if (CanReuse(inst))
             {
                 InstanceKey = persistedId;
                 return remembered;
@@ -209,7 +209,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         string wanted = GoogleStartupScript.SafeName(settings.InstanceName);
         foreach (JObject inst in await Api.ListManagedInstancesAsync(cancel))
         {
-            if (inst["name"]?.ToString() == wanted && inst["status"]?.ToString() != "TERMINATED")
+            if (inst["name"]?.ToString() == wanted && CanReuse(inst))
             {
                 string zone = LastSegment(inst["zone"]?.ToString());
                 InstanceKey = $"{zone}/{wanted}";
@@ -219,7 +219,14 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         return await CreateAsync(wanted, cancel);
     }
 
-    /// <summary>Creates a VM in the first zone of the region that has the GPU and free capacity. Zones are tried in order, and a zone without capacity moves on to the next.</summary>
+    /// <summary>True when an existing VM should be reused rather than replaced. Any state counts: a stopped VM (TERMINATED in Compute Engine's terms) is started, not recreated, because a second VM with the same name cannot be created.</summary>
+    /// <param name="inst">Instance resource, or null when it does not exist.</param>
+    internal static bool CanReuse(JObject inst)
+    {
+        return inst is not null;
+    }
+
+    /// <summary>Creates a VM in the first zone of the region that has the GPU and free capacity.</summary> Zones are tried in order, and a zone without capacity moves on to the next.</summary>
     async Task<(string Zone, string Name)> CreateAsync(string name, CancellationToken cancel)
     {
         GoogleComputeApi.MachineSpec? machine = GoogleComputeApi.FindMachine(settings.MachineType);
