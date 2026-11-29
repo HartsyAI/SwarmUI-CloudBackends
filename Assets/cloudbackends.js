@@ -26,6 +26,9 @@ class CloudBackendsHelper {
             },
             'VastAIInstance_': {
                 article: 'an', hasAllowedActions: false, pickerField: 'VastAIInstance_GpuName', priceSource: 'vast', idField: 'name', priceField: 'min_price'
+            },
+            'GoogleCompute_': {
+                article: 'a', hasAllowedActions: false, pickerField: 'GoogleCompute_MachineType', priceSource: 'google', idField: 'machine_type', priceField: 'price_per_hr'
             }
         };
         /** Plain labels for settings, by name without the provider prefix. The saved field names don't change. */
@@ -35,7 +38,9 @@ class CloudBackendsHelper {
             GpuTypeId: 'GPU', GpuName: 'GPU', ContainerDiskGb: 'Container Disk', DiskGb: 'Container Disk', NetworkVolumeId: 'Network Volume',
             CloudType: 'Cloud', DataCenterId: 'Data Center', MaxRuntimeMinutes: 'Max Runtime', MaxSpendUsd: 'Max Spend',
             TemplateId: 'Template', TemplateHashId: 'Template', GpuCount: 'GPU Count', VolumeGb: 'Pod Volume (GB)', VolumeMountPath: 'Volume Mount Path',
-            SwarmUIPort: 'SwarmUI Port', KeepRunningOnShutdown: 'Keep Running On Shutdown'
+            SwarmUIPort: 'SwarmUI Port', KeepRunningOnShutdown: 'Keep Running On Shutdown',
+            Region: 'Region', Zone: 'Zone', Spot: 'Spot VM', BootDiskGb: 'Boot Disk', BootImage: 'Boot Image',
+            ModelBucket: 'Model Bucket', AllowedSourceRanges: 'Allowed Sources'
         };
         /**
          * Fields that only matter when another field is set. 'hide' removes the row; 'dim' greys it out, for a field the
@@ -96,6 +101,7 @@ class CloudBackendsHelper {
             this.refreshOptions(`runpod:${cloudType}`, 'CloudListRunPodOptions', { 'cloud_type': cloudType });
         }
         this.refreshOptions('vast', 'VastAIListInstanceOptions', {});
+        this.refreshOptions('google', 'GoogleListComputeOptions', {});
         for (let prefix of ['RunPodServerless_', 'VastAI_']) {
             this.refreshOptions(`endpoints:${prefix}`, 'CloudListEndpoints', { 'provider': prefix });
         }
@@ -253,6 +259,14 @@ class CloudBackendsHelper {
             choices['VastAIInstance_NetworkVolumeId'] = this.withBlank(vast.network_volumes, '(no network volume)',
                 v => v.id,
                 v => `${v.name || v.id} · ${v.size_gb || '?'}GB`);
+        }
+        let google = this.optionsFor('google', backendId);
+        if (google) {
+            let machines = google.machines || [];
+            choices['GoogleCompute_MachineType'] = {
+                values: machines.map(m => m.machine_type),
+                names: machines.map(m => `${m.machine_type} · ${(m.gpu_type || '').replace('nvidia-', '').toUpperCase()} x${m.gpu_count} · ${m.vram_gb}GB`)
+            };
         }
         for (let prefix of ['RunPodServerless_', 'VastAI_']) {
             let endpoints = this.accountOptions[`endpoints:${prefix}`]?.endpoints;
