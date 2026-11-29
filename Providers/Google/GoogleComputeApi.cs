@@ -2,6 +2,7 @@ using Hartsy.Extensions.CloudBackends.Core;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Utils;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 
 namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 
@@ -40,9 +41,13 @@ public class GoogleComputeApi
     /// <param name="cancel">Cancels the requests.</param>
     public async Task<JObject> ListOptionsAsync(string region, CancellationToken cancel = default)
     {
+        if (!IsValidRegion(region))
+        {
+            throw new SwarmReadableErrorException($"'{region}' is not a Google Cloud region. Use a name such as us-central1.");
+        }
         JToken aggregated = await Api.ApiAsync(HttpMethod.Get, "/aggregated/acceleratorTypes", null, cancel);
-        JToken regionInfo = await Api.ApiAsync(HttpMethod.Get, $"/regions/{region}", null, cancel);
-        JToken project = await Api.ApiAsync(HttpMethod.Get, "", null, cancel);
+        JToken regionInfo = await OptionalAsync(() => Api.ApiAsync(HttpMethod.Get, $"/regions/{region}", null, cancel), "region quotas");
+        JToken project = await OptionalAsync(() => Api.ApiAsync(HttpMethod.Get, "", null, cancel), "project quotas");
         JArray accelerators = ParseAccelerators(aggregated as JObject, region);
         return new JObject
         {
@@ -52,6 +57,33 @@ public class GoogleComputeApi
             ["machines"] = MachinesFor(accelerators),
             ["quotas"] = ParseGpuQuotas(regionInfo, project)
         };
+    }
+
+    /// <summary>True for a region name in Google's form, such as <c>us-central1</c> or <c>asia-southeast1</c>. Checked before a region is put into a request path.</summary>
+    /// <param name="region">Region name to check.</param>
+    internal static bool IsValidRegion(string region)
+    {
+        return Regex.IsMatch(region ?? "", "^[a-z]+(-[a-z]+)*[0-9]+$");
+    }
+
+    /// <summary>Runs one optional read. A failure is logged and returns null, so the rest of the options still load; cancellation still propagates.</summary>
+    /// <param name="call">The read to run.</param>
+    /// <param name="what">What the read is for, for the log line.</param>
+    static async Task<JToken> OptionalAsync(Func<Task<JToken>> call, string what)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logs.Warning($"[Google Compute] Could not read {what}: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>Turns the aggregated accelerator list into one row per zone and GPU type, limited to one region's zones.</summary>

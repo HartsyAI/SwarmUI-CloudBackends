@@ -41,11 +41,11 @@ public class GoogleAuthTests
         string pem = NewPem(out RSA rsa);
         using (rsa)
         {
-            GoogleCredentials creds = GoogleCredentials.Parse(KeyJson(pem, "https://example.test/token"));
+            GoogleCredentials creds = GoogleCredentials.Parse(KeyJson(pem, "https://oauth2.googleapis.com/token"));
             Assert.That(creds.ProjectId, Is.EqualTo("test-project"));
             Assert.That(creds.ClientEmail, Is.EqualTo("swarmui@test-project.iam.gserviceaccount.com"));
             Assert.That(creds.PrivateKeyPem, Is.EqualTo(pem));
-            Assert.That(creds.TokenUri, Is.EqualTo("https://example.test/token"));
+            Assert.That(creds.TokenUri, Is.EqualTo("https://oauth2.googleapis.com/token"));
         }
     }
 
@@ -57,6 +57,17 @@ public class GoogleAuthTests
         {
             GoogleCredentials creds = GoogleCredentials.Parse(KeyJson(pem));
             Assert.That(creds.TokenUri, Is.EqualTo(GoogleCredentials.DefaultTokenUri));
+        }
+    }
+
+    [Test]
+    public void RejectsTokenUriOtherThanGoogles()
+    {
+        string pem = NewPem(out RSA rsa);
+        using (rsa)
+        {
+            SwarmReadableErrorException ex = Assert.Throws<SwarmReadableErrorException>(() => GoogleCredentials.Parse(KeyJson(pem, "https://example.test/token")));
+            Assert.That(ex.Message, Does.Contain("token_uri"));
         }
     }
 
@@ -104,7 +115,7 @@ public class GoogleAuthTests
         string pem = NewPem(out RSA rsa);
         using (rsa)
         {
-            GoogleCredentials creds = GoogleCredentials.Parse(KeyJson(pem, "https://example.test/token"));
+            GoogleCredentials creds = GoogleCredentials.Parse(KeyJson(pem, "https://oauth2.googleapis.com/token"));
             DateTimeOffset issued = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
             string jwt = GoogleTokenSource.BuildAssertion(creds, issued);
             string[] parts = jwt.Split('.');
@@ -115,7 +126,7 @@ public class GoogleAuthTests
             Assert.That(header["alg"]?.ToString(), Is.EqualTo("RS256"));
             Assert.That(claims["iss"]?.ToString(), Is.EqualTo(creds.ClientEmail));
             Assert.That(claims["scope"]?.ToString(), Is.EqualTo(GoogleTokenSource.Scope));
-            Assert.That(claims["aud"]?.ToString(), Is.EqualTo("https://example.test/token"));
+            Assert.That(claims["aud"]?.ToString(), Is.EqualTo("https://oauth2.googleapis.com/token"));
             long iat = claims["iat"].ToObject<long>();
             long exp = claims["exp"].ToObject<long>();
             Assert.That(iat, Is.EqualTo(issued.ToUnixTimeSeconds()));

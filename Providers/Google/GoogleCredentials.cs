@@ -42,12 +42,21 @@ public class GoogleCredentials
         {
             throw new SwarmReadableErrorException("Google Cloud key is not a service account key (its \"type\" must be \"service_account\"). Create one in Google Cloud, IAM & Admin, Service Accounts, Keys.");
         }
+        string tokenUri = root["token_uri"]?.ToString();
+        if (string.IsNullOrWhiteSpace(tokenUri))
+        {
+            tokenUri = DefaultTokenUri;
+        }
+        if (tokenUri != DefaultTokenUri)
+        {
+            throw new SwarmReadableErrorException("Google Cloud key's token_uri is not Google's token endpoint. Download a new JSON key for the service account and paste the whole file.");
+        }
         GoogleCredentials credentials = new()
         {
             ProjectId = RequiredField(root, "project_id"),
             ClientEmail = RequiredField(root, "client_email"),
             PrivateKeyPem = RequiredField(root, "private_key"),
-            TokenUri = string.IsNullOrWhiteSpace(root["token_uri"]?.ToString()) ? DefaultTokenUri : root["token_uri"].ToString()
+            TokenUri = tokenUri
         };
         return credentials;
     }

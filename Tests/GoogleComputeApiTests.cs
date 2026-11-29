@@ -75,6 +75,17 @@ public class GoogleComputeApiTests
     }
 
     [Test]
+    public void RegionMustBeGoogleRegionShape()
+    {
+        Assert.That(GoogleComputeApi.IsValidRegion("us-central1"), Is.True);
+        Assert.That(GoogleComputeApi.IsValidRegion("asia-southeast1"), Is.True);
+        Assert.That(GoogleComputeApi.IsValidRegion("x/../instances"), Is.False);
+        Assert.That(GoogleComputeApi.IsValidRegion("us-central1/../../x"), Is.False);
+        Assert.That(GoogleComputeApi.IsValidRegion(""), Is.False);
+        Assert.That(GoogleComputeApi.IsValidRegion(null), Is.False);
+    }
+
+    [Test]
     public void ServiceDisabledGivesEnableLink()
     {
         Exception ex = GoogleComputeApi.MapError(403, """{"error":{"status":"PERMISSION_DENIED","message":"Compute Engine API has not been used in project 1 before","reason":"SERVICE_DISABLED"}}""");
