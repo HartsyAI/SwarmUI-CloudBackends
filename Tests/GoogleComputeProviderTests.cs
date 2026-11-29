@@ -176,6 +176,15 @@ public class GoogleComputeProviderTests
     }
 
     [Test]
+    public void ExistingDiskMustMatchZoneAndRegion()
+    {
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "", "us-central1"), Is.Null, "blank zone follows the disk");
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "us-central1-a", "us-central1"), Is.Null);
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "us-central1-b", "us-central1"), Does.Contain("own zone"));
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "", "europe-west4"), Does.Contain("not in Region"));
+    }
+
+    [Test]
     public void NoModelDiskMeansOnlyTheBootDisk()
     {
         JObject body = GoogleComputeProvider.BuildInstanceBody(new GoogleComputeBackend.Settings(), "us-central1-a", "vm-one", "CONFIG", "sa@x");

@@ -233,17 +233,22 @@ public class GoogleComputeApi
     {
         string filter = Uri.EscapeDataString($"name={name}");
         JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/aggregated/disks?filter={filter}", null, cancel);
+        List<string> zones = [];
         if (resp?["items"] is JObject items)
         {
             foreach (KeyValuePair<string, JToken> scope in items)
             {
                 if (scope.Value?["disks"] is JArray disks && disks.Count > 0)
                 {
-                    return scope.Key.StartsWith("zones/", StringComparison.Ordinal) ? scope.Key["zones/".Length..] : scope.Key;
+                    zones.Add(scope.Key.StartsWith("zones/", StringComparison.Ordinal) ? scope.Key["zones/".Length..] : scope.Key);
                 }
             }
         }
-        return null;
+        if (zones.Count > 1)
+        {
+            throw new SwarmReadableErrorException($"More than one disk named '{name}' exists ({string.Join(", ", zones)}). Rename or delete one, so the card knows which to use.");
+        }
+        return zones.Count == 1 ? zones[0] : null;
     }
 
     /// <summary>The last lines of an instance's serial console, which is where a failed startup script writes its errors, or null if none could be read.</summary>

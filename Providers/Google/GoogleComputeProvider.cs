@@ -282,9 +282,10 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
             string diskZone = await Api.FindDiskZoneAsync(diskName, cancel);
             if (diskZone is not null)
             {
-                if (!string.IsNullOrWhiteSpace(settings.Zone) && settings.Zone != diskZone)
+                string conflict = DiskZoneConflict(diskName, diskZone, settings.Zone, settings.Region);
+                if (conflict is not null)
                 {
-                    throw new SwarmReadableErrorException($"The model disk '{diskName}' is in {diskZone}, and a disk can only attach to a VM in its own zone. Set Zone to {diskZone}, or leave it blank.");
+                    throw new SwarmReadableErrorException(conflict);
                 }
                 zones = [diskZone];
             }
@@ -323,6 +324,24 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         }
         string where = useDisk ? $"{zones[0]} (the model disk's zone)" : string.Join(", ", zones);
         throw new SwarmReadableErrorException($"No zone had free {machine.Value.GpuType} capacity: {where}. Try again later, pick another region, or another machine type.");
+    }
+
+    /// <summary>Why an existing model disk cannot be used with the card's Zone and Region, or null when it can. A disk attaches only to a VM in its own zone, so a Zone or Region that disagrees with the disk is refused rather than silently overridden.</summary>
+    /// <param name="diskName">Model disk name, for the message.</param>
+    /// <param name="diskZone">Zone the disk is in.</param>
+    /// <param name="zone">The card's Zone, or blank for any.</param>
+    /// <param name="region">The card's Region.</param>
+    internal static string DiskZoneConflict(string diskName, string diskZone, string zone, string region)
+    {
+        if (!string.IsNullOrWhiteSpace(zone) && zone != diskZone)
+        {
+            return $"The model disk '{diskName}' is in {diskZone}, and a disk can only attach to a VM in its own zone. Set Zone to {diskZone}, or leave it blank.";
+        }
+        if (!string.IsNullOrWhiteSpace(region) && !diskZone.StartsWith(region + "-", StringComparison.Ordinal))
+        {
+            return $"The model disk '{diskName}' is in {diskZone}, which is not in Region '{region}'. Set Region to match the disk, or use a new disk name.";
+        }
+        return null;
     }
 
     /// <summary>The zones a VM may be created in: the card's zone, or every zone in the region that offers the machine's GPU.</summary>

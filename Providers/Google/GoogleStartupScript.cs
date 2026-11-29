@@ -82,6 +82,15 @@ mkdir -p "$MODELS"
 if [ -n "$MODEL_DISK" ]; then
   # Persistent model disk: formatted once, kept when the VM is deleted, writable by the worker.
   DEV="/dev/disk/by-id/google-$MODEL_DISK"
+  # The disk can still be attaching when the VM boots. Wait for its device link.
+  for _ in $(seq 1 60); do
+    [ -e "$DEV" ] && break
+    sleep 2
+  done
+  if [ ! -e "$DEV" ]; then
+    echo "model disk device $DEV did not appear" >&2
+    exit 1
+  fi
   if ! blkid "$DEV" >/dev/null 2>&1; then
     mkfs.ext4 -m 0 -F "$DEV"
   fi
