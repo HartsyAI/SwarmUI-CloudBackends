@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 
 /// <summary>The boot script for a Compute Engine GPU VM, plus the name and value checks the VM's settings need.
-/// The script is fixed text: the VM's image, port, worker config and model bucket are read from instance metadata at boot, never pasted into the script, so nothing user-supplied can reach a shell.</summary>
+/// The script is fixed text: the VM's image, port, worker config, model bucket and model disk are read from instance metadata at boot, never pasted into the script, so nothing user-supplied can reach a shell.</summary>
 public static class GoogleStartupScript
 {
     /// <summary>Metadata key holding the worker image to run.</summary>
@@ -18,11 +18,18 @@ public static class GoogleStartupScript
     /// <summary>Metadata key holding the Cloud Storage bucket with the models. Absent when models are not in a bucket.</summary>
     public const string BucketKey = "swarmui-model-bucket";
 
+    /// <summary>Metadata key holding the device name of the attached model disk. Absent when there is no model disk.</summary>
+    public const string ModelDiskKey = "swarmui-model-disk";
+
+    /// <summary>Device name given to the model disk. The VM sees it at <c>/dev/disk/by-id/google-&lt;name&gt;</c>.</summary>
+    public const string ModelDeviceName = "swarmui-models";
+
     /// <summary>Metadata key that holds the boot script itself.</summary>
     public const string ScriptKey = "startup-script";
 
-    /// <summary>Runs on every boot, so a stopped VM comes back with its worker running. Installs Docker and the NVIDIA container toolkit only when they are missing, mounts the model bucket read-only when one is set,
-    /// then runs the worker image in standalone mode. Not yet run on a real VM: the Phase 2 live test is the first real run of this script.
+    /// <summary>Runs on every boot, so a stopped VM comes back with its worker running. Installs Docker and the NVIDIA container toolkit only when they are missing.
+    /// Models come from a persistent disk (formatted on first use, seeded once from the bucket when both are set) or, without a disk, from the bucket mounted read-only, then the worker runs in standalone mode.
+    /// Not yet run on a real VM: the Phase 2 live test is the first real run of this script.
     /// TODO(https): the gateway speaks plain HTTP. The worker already serves TLS from SWARMUI_TLS_CERT and SWARMUI_TLS_KEY; generate a per-VM certificate here and pin it on the client.</summary>
     public const string Script = """
 #!/bin/bash
@@ -37,6 +44,7 @@ IMAGE="$(attr swarmui-image)"
 PORT="$(attr swarmui-port)"
 CONFIG="$(attr swarmui-worker-config)"
 BUCKET="$(attr swarmui-model-bucket 2>/dev/null || true)"
+MODEL_DISK="$(attr swarmui-model-disk 2>/dev/null || true)"
 
 # The Deep Learning VM image ships the NVIDIA driver. Wait until the GPU answers.
 until nvidia-smi >/dev/null 2>&1; do sleep 5; done
@@ -57,19 +65,51 @@ if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
 fi
 
 MODELS=/mnt/models
+BUCKET_MNT=/mnt/model-bucket
+VOLUME=""
 MODEL_ROOT_IN_CONTAINER=""
-if [ -n "$BUCKET" ]; then
-  mkdir -p "$MODELS"
+
+install_gcsfuse() {
+  if ! command -v gcsfuse >/dev/null 2>&1; then
+    echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt gcsfuse-$(lsb_release -cs) main" > /etc/apt/sources.list.d/gcsfuse.list
+    curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+    apt-get update
+    apt-get install -y gcsfuse
+  fi
+}
+
+mkdir -p "$MODELS"
+if [ -n "$MODEL_DISK" ]; then
+  # Persistent model disk: formatted once, kept when the VM is deleted, writable by the worker.
+  DEV="/dev/disk/by-id/google-$MODEL_DISK"
+  if ! blkid "$DEV" >/dev/null 2>&1; then
+    mkfs.ext4 -m 0 -F "$DEV"
+  fi
   if ! mountpoint -q "$MODELS"; then
-    if ! command -v gcsfuse >/dev/null 2>&1; then
-      echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt gcsfuse-$(lsb_release -cs) main" > /etc/apt/sources.list.d/gcsfuse.list
-      curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
-      apt-get update
-      apt-get install -y gcsfuse
-    fi
+    mount -o defaults "$DEV" "$MODELS"
+  fi
+  chown 10001:10001 "$MODELS"
+  if [ -n "$BUCKET" ] && [ ! -f "$MODELS/.seeded" ]; then
+    # First boot only: copy the bucket's models onto the disk.
+    install_gcsfuse
+    mkdir -p "$BUCKET_MNT"
+    gcsfuse --implicit-dirs --read-only "$BUCKET" "$BUCKET_MNT"
+    cp -r "$BUCKET_MNT/." "$MODELS/"
+    fusermount -u "$BUCKET_MNT"
+    chown -R 10001:10001 "$MODELS"
+    touch "$MODELS/.seeded"
+  fi
+  VOLUME="$MODELS:/models"
+elif [ -n "$BUCKET" ]; then
+  install_gcsfuse
+  if ! mountpoint -q "$MODELS"; then
     gcsfuse --implicit-dirs --read-only -o allow_other "$BUCKET" "$MODELS"
   fi
-  # The same layouts the worker entrypoints accept: SwarmUI/Models, then Models, then the bucket root.
+  VOLUME="$MODELS:/models:ro"
+fi
+
+if [ -n "$VOLUME" ]; then
+  # The same layouts the worker entrypoints accept: SwarmUI/Models, then Models, then the root.
   ROOT="$MODELS"
   if [ -d "$MODELS/SwarmUI/Models" ]; then
     ROOT="$MODELS/SwarmUI/Models"
@@ -82,8 +122,8 @@ fi
 docker pull "$IMAGE"
 docker rm -f swarmui-worker >/dev/null 2>&1 || true
 ARGS=(-d --name swarmui-worker --restart unless-stopped --gpus all -p "$PORT:$PORT" -e "SWARMUI_WORKER_CONFIG=$CONFIG")
-if [ -n "$BUCKET" ]; then
-  ARGS+=(-v "$MODELS:/models:ro" -e "SWARMUI_MODEL_ROOT=$MODEL_ROOT_IN_CONTAINER")
+if [ -n "$VOLUME" ]; then
+  ARGS+=(-v "$VOLUME" -e "SWARMUI_MODEL_ROOT=$MODEL_ROOT_IN_CONTAINER")
 fi
 docker run "${ARGS[@]}" "$IMAGE"
 """;

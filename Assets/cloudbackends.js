@@ -40,7 +40,7 @@ class CloudBackendsHelper {
             TemplateId: 'Template', TemplateHashId: 'Template', GpuCount: 'GPU Count', VolumeGb: 'Pod Volume (GB)', VolumeMountPath: 'Volume Mount Path',
             SwarmUIPort: 'SwarmUI Port', KeepRunningOnShutdown: 'Keep Running On Shutdown',
             Region: 'Region', Zone: 'Zone', Spot: 'Spot VM', BootDiskGb: 'Boot Disk', BootImage: 'Boot Image',
-            ModelBucket: 'Model Bucket', AllowedSourceRanges: 'Allowed Sources'
+            ModelBucket: 'Model Bucket', AllowedSourceRanges: 'Allowed Sources', ModelDiskName: 'Model Disk', ModelDiskGb: 'Model Disk Size'
         };
         /**
          * Fields that only matter when another field is set. 'hide' removes the row; 'dim' greys it out, for a field the

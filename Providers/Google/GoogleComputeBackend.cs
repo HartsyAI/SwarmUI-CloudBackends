@@ -44,6 +44,12 @@ public class GoogleComputeBackend : CloudInstanceBackendBase
         /// <summary>Cloud Storage bucket with the models, mounted read-only on the VM. Blank to use the worker image's own models.</summary>
         public string ModelBucket = "";
 
+        /// <summary>Name of a persistent disk for models, kept when the VM is deleted. Created on first start, in one zone, which pins the VM to that zone. Blank for no model disk.</summary>
+        public string ModelDiskName = "";
+
+        /// <summary>Size of the model disk when it is created, in GB.</summary>
+        public int ModelDiskGb = 200;
+
         /// <summary>Source CIDR ranges allowed to reach the worker port, comma separated. The worker token travels over plain HTTP, so narrow this to your own IP when you can.</summary>
         public string AllowedSourceRanges = "0.0.0.0/0";
 
@@ -98,6 +104,10 @@ public class GoogleComputeBackend : CloudInstanceBackendBase
         if (string.IsNullOrWhiteSpace(config.InstanceId) && GoogleComputeApi.FindMachine(config.MachineType) is null)
         {
             throw new SwarmReadableErrorException($"Machine type '{config.MachineType}' is not one of the GPU machines the card offers.");
+        }
+        if (!string.IsNullOrWhiteSpace(config.ModelDiskName) && GoogleStartupScript.SafeName(config.ModelDiskName.Trim()) != config.ModelDiskName.Trim())
+        {
+            throw new SwarmReadableErrorException($"Model disk name '{config.ModelDiskName}' must use lowercase letters, digits and hyphens, start with a letter, and be at most 63 characters.");
         }
         if (!string.IsNullOrWhiteSpace(config.ModelBucket) && !GoogleStartupScript.IsValidBucket(config.ModelBucket))
         {
