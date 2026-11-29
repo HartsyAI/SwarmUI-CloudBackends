@@ -1,4 +1,5 @@
 using Hartsy.Extensions.CloudBackends.Core;
+using Hartsy.Extensions.CloudBackends.Providers.Google;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Hartsy.Extensions.CloudBackends.Providers.VastAI;
 using Newtonsoft.Json.Linq;
@@ -36,6 +37,7 @@ public static class CloudBackendsWebAPI
         API.RegisterAPICall(CloudListOrphans, false, CloudBackends.PermCloudStatus);
         API.RegisterAPICall(CloudStopOrphan, true, CloudBackends.PermCloudStatus);
         API.RegisterAPICall(VastAIListInstanceOptions, false, CloudBackends.PermUseVastAIInstances);
+        API.RegisterAPICall(GoogleListComputeOptions, false, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(CloudListEndpoints, false, Permissions.ViewBackendsList);
     }
 
@@ -436,6 +438,25 @@ public static class CloudBackendsWebAPI
             return Error("No Vast.ai API key set. Add one in User Settings, API Keys, Vast.ai, then reopen this form.", "no_api_key");
         }
         return await new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings()).ListAccountOptionsAsync();
+    }
+
+    [API.APIDescription("Lists what the user's Google Cloud project can use for Compute Engine GPU VMs in one region, for the card's dropdowns: GPU zones, the curated GPU machine types with the zones that offer their GPU, and GPU quotas.",
+        """
+            "project_id": "my-project", "region": "us-central1",
+            "accelerators": [{"zone": "us-central1-a", "type": "nvidia-l4", "description": "NVIDIA L4"}],
+            "machines": [{"machine_type": "g2-standard-8", "gpu_type": "nvidia-l4", "gpu_count": 1, "vram_gb": 24, "zones": ["us-central1-a"]}],
+            "quotas": [{"metric": "NVIDIA_L4_GPUS", "limit": 1, "usage": 0}, {"metric": "GPUS_ALL_REGIONS", "limit": 1, "usage": 0}]
+        """)]
+    public static async Task<JObject> GoogleListComputeOptions(Session session, [API.APIParameter("Region to list, for example 'us-central1'.")] string region = "us-central1")
+    {
+        string json = CloudAccess.ApiKey(session.User, "gcloud_api");
+        if (string.IsNullOrEmpty(json))
+        {
+            return Error("No Google Cloud key set. Paste the service account JSON key in User Settings, API Keys, Google Cloud, then reopen this form.", "no_api_key");
+        }
+        GoogleCredentials credentials = GoogleCredentials.Parse(json);
+        using GoogleTokenSource tokens = new(credentials, CloudApiClient.Http);
+        return await new GoogleComputeApi(credentials, tokens).ListOptionsAsync(region);
     }
 
     [API.APIDescription("Lists the user's serverless endpoints on one provider, for the card's dropdown. 'id' is the value the Endpoint setting takes: the endpoint's ID on RunPod, its name on Vast.ai.",
