@@ -110,6 +110,24 @@ public class GoogleCloudRunTests
     }
 
     [Test]
+    public void ReadinessNeedsRunningAndAUrl()
+    {
+        Assert.That(GoogleCloudRunProvider.IsReady(null), Is.False);
+        Assert.That(GoogleCloudRunProvider.IsReady(new CloudInstanceStatus { Status = "starting" }), Is.False);
+        Assert.That(GoogleCloudRunProvider.IsReady(new CloudInstanceStatus { Status = "running", PublicUrl = null }), Is.False);
+        Assert.That(GoogleCloudRunProvider.IsReady(new CloudInstanceStatus { Status = "running", PublicUrl = "https://x.a.run.app" }), Is.True);
+    }
+
+    [Test]
+    public void OrphanSearchCoversTheCardRegionAndGpuRegions()
+    {
+        List<string> regions = GoogleCloudRunProvider.RegionsToScan("asia-northeast1");
+        Assert.That(regions[0], Is.EqualTo("asia-northeast1"));
+        Assert.That(regions, Does.Contain("us-central1"));
+        Assert.That(regions.Distinct().Count(), Is.EqualTo(regions.Count), "no region is searched twice");
+    }
+
+    [Test]
     public void MissingServiceIsNullStatus()
     {
         Assert.That(GoogleCloudRunProvider.StatusFromService(null), Is.Null);

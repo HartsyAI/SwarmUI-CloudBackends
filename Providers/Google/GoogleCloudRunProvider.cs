@@ -117,15 +117,43 @@ public class GoogleCloudRunProvider(string apiKey, GoogleCloudRunBackend.Setting
     public async Task<List<JObject>> ListManagedRunningAsync(ICollection<string> knownIds, CancellationToken cancel = default)
     {
         List<JObject> result = [];
-        foreach (JObject svc in await Api.ListManagedServicesAsync(settings.Region, cancel))
+        foreach (string region in RegionsToScan(settings.Region))
         {
-            CloudInstanceStatus status = StatusFromService(svc);
-            if (status?.Status == "running")
+            foreach (JObject svc in await Api.ListManagedServicesAsync(region, cancel))
             {
-                result.Add(new JObject { ["id"] = status.InstanceId, ["name"] = LastSegment(svc["name"]?.ToString()), ["status"] = "running", ["cost_per_hr"] = 0 });
+                CloudInstanceStatus status = StatusFromService(svc);
+                if (status?.Status == "running")
+                {
+                    result.Add(new JObject { ["id"] = status.InstanceId, ["name"] = LastSegment(svc["name"]?.ToString()), ["status"] = "running", ["cost_per_hr"] = 0 });
+                }
             }
         }
         return result;
+    }
+
+    /// <summary>Regions to search for this extension's services: the card's region, plus every region that offers Cloud Run GPUs, since the card's region can change between runs.</summary>
+    /// <param name="cardRegion">The card's current region.</param>
+    internal static List<string> RegionsToScan(string cardRegion)
+    {
+        List<string> regions = [cardRegion];
+        foreach (string region in GpuRegions)
+        {
+            if (!regions.Contains(region, StringComparer.Ordinal))
+            {
+                regions.Add(region);
+            }
+        }
+        return regions;
+    }
+
+    /// <summary>Regions that offer Cloud Run GPUs, as Google's documentation lists them. Used only to find orphans, so a region that stops being listed here is missed, not mis-billed.</summary>
+    public static readonly string[] GpuRegions = ["us-central1", "us-east4", "europe-west1", "europe-west4", "asia-southeast1", "asia-south1"];
+
+    /// <summary>True when a worker is up and answering at its address: the service is running and has a URL.</summary>
+    /// <param name="live">Status projected from the service, or null when it does not exist.</param>
+    internal static bool IsReady(CloudInstanceStatus live)
+    {
+        return live?.Status == "running" && live.PublicUrl is not null;
     }
 
     /// <inheritdoc/>
@@ -155,7 +183,7 @@ public class GoogleCloudRunProvider(string apiKey, GoogleCloudRunBackend.Setting
             {
                 throw new SwarmReadableErrorException($"Cloud Run service '{region}/{name}' failed to start: {lastDetail}");
             }
-            if (live?.Status == "running" && live.PublicUrl is not null)
+            if (IsReady(live))
             {
                 break;
             }
