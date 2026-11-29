@@ -6,58 +6,19 @@ using System.Net.Sockets;
 
 namespace Hartsy.Extensions.CloudBackends.Providers.VastAI;
 
-/// <summary>Options controlling how <see cref="VastAIInstanceProvider"/> finds or creates its instance.</summary>
-public class VastAIInstancePlan
-{
-    /// <summary>Existing Vast.ai instance ID to use. If blank, the provider finds or creates one by <see cref="Label"/>.</summary>
-    public string InstanceId = "";
-
-    /// <summary>Port SwarmUI listens on inside the instance, declared to Vast by a Docker -p flag in the create <c>env</c>.</summary>
-    public int SwarmUIPort = 7801;
-
-    /// <summary>Instance ID remembered from a previous run, used as a reattach hint once verified live. A stale one never blocks a fresh create.</summary>
-    public string PersistedId = "";
-
-    /// <summary>Label given to instances this backend creates, and used to find one again so a restart reuses it.</summary>
-    public string Label = "swarmui-cloudbackends";
-
-    /// <summary>Docker image to create the instance from (ignored when a template is set).</summary>
-    public string Image = "";
-
-    /// <summary>Vast.ai template to create the instance from, instead of an image.</summary>
-    public string TemplateHashId = "";
-
-    /// <summary>GPU model to rent (Vast's gpu_name). Blank takes the cheapest single GPU with at least <see cref="VastAIInstanceProvider.DefaultMinGpuRamMb"/> of VRAM.</summary>
-    public string GpuName = "";
-
-    /// <summary>Container disk for a created instance, in GB.</summary>
-    public int DiskGb = 20;
-
-    /// <summary>Existing network volume to attach, if any.</summary>
-    public string NetworkVolumeId = "";
-
-    /// <summary>Where the volume is mounted inside the instance.</summary>
-    public string VolumeMountPath = "/workspace";
-
-    /// <summary>Gateway token for the instance's SwarmUI worker, sent in its worker config when creating it.</summary>
-    public string WorkerToken = "";
-
-    /// <summary>Reach the instance over HTTPS with Vast's instance certificate, which the Hartsy Vast worker serves.</summary>
-    public bool UseTls = true;
-
-    /// <summary>If true, releasing an instance this card found or created (Stop, a failsafe, or shutdown) destroys it; if false it is only stopped, so it can resume. An instance named in <see cref="InstanceId"/> is the user's own and is only ever stopped.</summary>
-    public bool DeleteOnStop = true;
-}
-
 /// <summary><see cref="ICloudInstanceProvider"/> for Vast.ai rented instances, on the console REST API (https://console.vast.ai), checked against the official `vastai` Python SDK.
 /// Vast has no proxy domain: a port is reached at {public_ipaddr}:{mapped_external_port}, which is assigned randomly after creation, and a port is exposed by a Docker -p flag key in the create <c>env</c> ("-p {port}:{port}": "1") rather than a ports field.
 /// Starting resolves an instance (an explicit ID, else one found by label, else a new one on the cheapest matching offer), issues a start, waits for it to run with an IP and mapped port,
 /// checks that the host actually forwards the port (else destroys a just-created instance and rents another machine), then waits for SwarmUI itself.
 /// Instances bill while running, so there is no keepalive: releasing stops or destroys the instance.</summary>
-public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : ICloudInstanceProvider
+/// <param name="apiKey">Vast.ai API key.</param>
+/// <param name="settings">How to find or create the instance.</param>
+/// <param name="persistedId">Instance ID remembered from a previous run, used as a reattach hint once verified live. A stale one never blocks a fresh create.</param>
+/// <param name="workerToken">Gateway token for the instance's SwarmUI worker, sent in its worker config when creating it.</param>
+public class VastAIInstanceProvider(string apiKey, VastAIInstanceBackend.Settings settings, string persistedId = null, string workerToken = null) : ICloudInstanceProvider
 {
     /// <summary>Instance this provider is bound to. Resolved on first wake.</summary>
-    public string ActiveInstanceId { get; private set; } = plan.InstanceId?.Trim() ?? "";
+    public string ActiveInstanceId { get; private set; } = settings.InstanceId;
 
     /// <inheritdoc/>
     public string ProviderName => "Vast.ai Instances";
@@ -88,14 +49,15 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     readonly HashSet<string> SkippedMachines = [];
 
     /// <inheritdoc/>
-    /// <remarks>Null until an instance has been resolved. Cached briefly unless <paramref name="forceRefresh"/> is set.</remarks>
+    /// <remarks>Before an instance is resolved, reports the remembered instance that the next Start would resume, such as one stopped before the card was edited, or null if there is none. Cached briefly unless <paramref name="forceRefresh"/> is set.</remarks>
     public async Task<CloudInstanceStatus> GetStatusAsync(bool forceRefresh = false, CancellationToken cancel = default)
     {
-        if (string.IsNullOrWhiteSpace(ActiveInstanceId))
+        string id = string.IsNullOrWhiteSpace(ActiveInstanceId) ? persistedId : ActiveInstanceId;
+        if (string.IsNullOrWhiteSpace(id))
         {
             return null;
         }
-        return await StatusCache.GetAsync(forceRefresh, async () => StatusFromInstance(await GetInstanceAsync(ActiveInstanceId, cancel)), cancel);
+        return await StatusCache.GetAsync(forceRefresh, async () => StatusFromInstance(await GetInstanceAsync(id, cancel)), cancel);
     }
 
     /// <summary>Projects Vast's <c>GET /instances/{id}/</c> response into the provider-neutral status. The status word is display-only, since Vast documents no enum,
@@ -108,7 +70,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         }
         string ip = inst["public_ipaddr"]?.ToString();
         int? mappedPort = null;
-        if (inst["ports"] is JObject ports && ports[$"{plan.SwarmUIPort}/tcp"] is JArray bindings && bindings.Count > 0)
+        if (inst["ports"] is JObject ports && ports[$"{settings.SwarmUIPort}/tcp"] is JArray bindings && bindings.Count > 0)
         {
             string hostPort = bindings[0]?["HostPort"]?.ToString();
             if (int.TryParse(hostPort, out int parsed))
@@ -124,18 +86,14 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
             GpuCount = ((int?)inst["num_gpus"]) ?? 0,
             CostPerHour = ((double?)inst["dph_total"]) ?? 0,
             UptimeSeconds = (int)((((double?)inst["uptime_mins"]) ?? 0) * 60),
-            PublicUrl = (!string.IsNullOrWhiteSpace(ip) && mappedPort is not null) ? $"{(plan.UseTls ? "https" : "http")}://{ip}:{mappedPort}" : null
+            PublicUrl = (!string.IsNullOrWhiteSpace(ip) && mappedPort is not null) ? $"https://{ip}:{mappedPort}" : null
         };
     }
 
     /// <inheritdoc/>
     public async Task ValidateAsync(CancellationToken cancel = default)
     {
-        if (string.IsNullOrWhiteSpace(ActiveInstanceId) && string.IsNullOrWhiteSpace(plan.Image) && string.IsNullOrWhiteSpace(plan.TemplateHashId))
-        {
-            throw new SwarmReadableErrorException("Set 'Image' or 'TemplateHashId' so an instance can be created, or set 'InstanceId' to use an existing instance.");
-        }
-        await ApiAsync(HttpMethod.Get, "/api/v0/users/current/", null, cancel);
+        await Api.ApiAsync(HttpMethod.Get, "/api/v0/users/current/", null, cancel);
         if (!string.IsNullOrWhiteSpace(ActiveInstanceId) && await GetInstanceAsync(ActiveInstanceId, cancel) is null)
         {
             throw new SwarmReadableErrorException($"Vast.ai instance '{ActiveInstanceId}' was not found on this account. Check the InstanceId backend setting.");
@@ -144,12 +102,12 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
 
     /// <inheritdoc/>
     /// <remarks>Tries up to <see cref="MaxHostAttempts"/> hosts: a created instance whose host never forwards the port is destroyed and another machine rented.</remarks>
-    public async Task<CloudInstanceInfo> StartInstanceAsync(int maxWaitSeconds, int pollIntervalMs, CancellationToken cancel = default)
+    public async Task<CloudInstanceInfo> StartInstanceAsync(int maxWaitSeconds, CancellationToken cancel = default)
     {
         for (int attempt = 1; ; attempt++)
         {
             CreatedInstanceId = null;
-            CloudInstanceInfo started = await StartOnceAsync(maxWaitSeconds, pollIntervalMs, attempt < MaxHostAttempts, cancel);
+            CloudInstanceInfo started = await StartOnceAsync(maxWaitSeconds, attempt < MaxHostAttempts, cancel);
             if (started is not null)
             {
                 return started;
@@ -161,7 +119,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     /// The start is always issued, tolerating a 400 or 409 for an instance already running, since Vast publishes no list of allowed actions. A restarted instance reads "exited" until its host acts on the start, so that is fatal only after 90s.
     /// The address is assigned while the image is still pulling, so it waits for "running". Some hosts map the port but never forward it; a port that never accepts a connection means the host, not the worker.
     /// The mapped port answers before the container is listening, so SwarmUI itself is waited on last.</summary>
-    async Task<CloudInstanceInfo> StartOnceAsync(int maxWaitSeconds, int pollIntervalMs, bool mayRedraw, CancellationToken cancel)
+    async Task<CloudInstanceInfo> StartOnceAsync(int maxWaitSeconds, bool mayRedraw, CancellationToken cancel)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(maxWaitSeconds);
         string instanceId = await ResolveInstanceAsync(cancel);
@@ -169,13 +127,12 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         Logs.Info($"[VastAI Instances] Instance '{instanceId}' status={inst["actual_status"]}");
         try
         {
-            await ApiAsync(HttpMethod.Put, $"/api/v0/instances/{instanceId}/", new JObject { ["state"] = "running" }, cancel);
+            await Api.ApiAsync(HttpMethod.Put, $"/api/v0/instances/{instanceId}/", new JObject { ["state"] = "running" }, cancel);
         }
         catch (CloudApiException ex) when (ex.Status is 400 or 409)
         {
             Logs.Verbose($"[VastAI Instances] Start on '{instanceId}' returned {ex.Status} (likely already running): {ex.Detail}");
         }
-        int clampedPollMs = Math.Clamp(pollIntervalMs, 2000, 15000);
         CloudInstanceStatus liveStatus = null;
         string lastState = null;
         DateTime stoppedIsFatalAfter = DateTime.UtcNow.AddSeconds(90);
@@ -211,11 +168,11 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
             {
                 Logs.Verbose($"[VastAI Instances] Instance poll error: {ex.Message}");
             }
-            await Task.Delay(clampedPollMs, cancel);
+            await Task.Delay(ICloudInstanceProvider.PollIntervalMs, cancel);
         }
         if (liveStatus?.PublicUrl is null || liveStatus.Status != "running")
         {
-            throw new SwarmReadableErrorException($"Vast.ai instance '{instanceId}' was not running with public networking (an IP and a mapped port {plan.SwarmUIPort}) within {maxWaitSeconds}s{(lastState is null ? "" : $" (last: {lastState})")}.");
+            throw new SwarmReadableErrorException($"Vast.ai instance '{instanceId}' was not running with public networking (an IP and a mapped port {settings.SwarmUIPort}) within {maxWaitSeconds}s{(lastState is null ? "" : $" (last: {lastState})")}.");
         }
         if (!await WaitForPortAsync(liveStatus.PublicUrl, Min(deadline, DateTime.UtcNow.AddSeconds(PortReachSeconds)), cancel))
         {
@@ -230,10 +187,9 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
                 SkippedMachines.Add(machineId);
             }
             await DestroyInstanceAsync(cancel);
-            ActiveInstanceId = "";
             return null;
         }
-        await Api.WaitForSwarmAsync(liveStatus.PublicUrl, deadline, $"Check that SwarmUI is installed and listening on port {plan.SwarmUIPort}, and that '-p {plan.SwarmUIPort}:{plan.SwarmUIPort}' actually applied (some Vast templates strip extra docker options).", cancel, string.IsNullOrWhiteSpace(plan.WorkerToken) ? null : plan.WorkerToken, plan.UseTls ? VastTls.Http : null);
+        await Api.WaitForSwarmAsync(liveStatus.PublicUrl, deadline, $"Check that SwarmUI is installed and listening on port {settings.SwarmUIPort}, and that '-p {settings.SwarmUIPort}:{settings.SwarmUIPort}' actually applied (some Vast templates strip extra docker options).", workerToken, VastTls.Http, cancel);
         Logs.Info($"[VastAI Instances] SwarmUI is up on instance '{instanceId}' at {liveStatus.PublicUrl}");
         return new CloudInstanceInfo
         {
@@ -243,10 +199,10 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         };
     }
 
-    /// <summary>Releases the instance, stopping or destroying it per the plan.</summary>
+    /// <summary>Releases the instance, stopping or destroying it per the settings.</summary>
     public async Task ReleaseInstanceAsync(CancellationToken cancel = default)
     {
-        if (plan.DeleteOnStop && string.IsNullOrWhiteSpace(plan.InstanceId))
+        if (settings.DeleteOnStop && string.IsNullOrWhiteSpace(settings.InstanceId))
         {
             await DestroyInstanceAsync(cancel);
         }
@@ -256,16 +212,6 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         }
     }
 
-    /// <inheritdoc/>
-    public async Task<double?> GetCostPerHourAsync(CancellationToken cancel = default)
-    {
-        CloudInstanceStatus status = await GetStatusAsync(forceRefresh: false, cancel);
-        return status?.CostPerHour;
-    }
-
-    /// <inheritdoc/>
-    public void Dispose() { }
-
     /// <summary>Finds the instance to use: an explicit ID, else a remembered one, else a previously created one by label, else creates one.
     /// A remembered ID is only a hint, verified before use. Existing instances are reused so every restart does not leave another billing instance behind.</summary>
     async Task<string> ResolveInstanceAsync(CancellationToken cancel)
@@ -274,22 +220,22 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         {
             return ActiveInstanceId;
         }
-        if (!string.IsNullOrWhiteSpace(plan.PersistedId))
+        if (!string.IsNullOrWhiteSpace(persistedId))
         {
-            if (await GetInstanceAsync(plan.PersistedId, cancel) is not null)
+            if (await GetInstanceAsync(persistedId, cancel) is not null)
             {
-                ActiveInstanceId = plan.PersistedId;
+                ActiveInstanceId = persistedId;
                 Logs.Info($"[VastAI Instances] Reattaching remembered instance '{ActiveInstanceId}'.");
                 return ActiveInstanceId;
             }
-            Logs.Debug($"[VastAI Instances] Remembered instance '{plan.PersistedId}' is gone, ignoring it.");
+            Logs.Debug($"[VastAI Instances] Remembered instance '{persistedId}' is gone, ignoring it.");
         }
         foreach (JObject row in await ListInstancesAsync(cancel))
         {
-            if (string.Equals(row["label"]?.ToString(), plan.Label, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(row["label"]?.ToString(), settings.Label, StringComparison.OrdinalIgnoreCase))
             {
                 ActiveInstanceId = row["id"]?.ToString();
-                Logs.Info($"[VastAI Instances] Reusing existing instance '{ActiveInstanceId}' labeled '{plan.Label}'.");
+                Logs.Info($"[VastAI Instances] Reusing existing instance '{ActiveInstanceId}' labeled '{settings.Label}'.");
                 return ActiveInstanceId;
             }
         }
@@ -304,49 +250,46 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     /// The request is never cancelled once sent, since an instance Vast rents bills and losing its ID would leave it running.</summary>
     public async Task<string> CreateInstanceAsync(CancellationToken cancel = default)
     {
-        string gpuName = plan.GpuName?.Trim() ?? "";
+        string gpuName = settings.GpuName;
         JArray offers = await SearchOffersAsync(gpuName, gpuName.Length > 0 ? 0 : DefaultMinGpuRamMb, cancel);
         string offerId = offers.FirstOrDefault(o => !SkippedMachines.Contains(o["machine_id"]?.ToString() ?? ""))?["id"]?.ToString()
             ?? throw new SwarmReadableErrorException(gpuName.Length > 0
                 ? $"No Vast.ai machine with a {gpuName} is available to rent right now. Pick another GPU, or '(cheapest available)'."
                 : "No Vast.ai machine matched the default search (one GPU with at least 16 GB of VRAM). Pick a GPU from the list, or try again later.");
-        CloudWorkerConfig workerConfig = new(plan.WorkerToken, plan.SwarmUIPort, plan.VolumeMountPath);
+        CloudWorkerConfig workerConfig = new(workerToken, settings.SwarmUIPort, settings.VolumeMountPath);
         JObject env = new()
         {
             [CloudWorkerConfig.TransportKey] = workerConfig.Encode(),
-            [$"-p {plan.SwarmUIPort}:{plan.SwarmUIPort}"] = "1"
+            [$"-p {settings.SwarmUIPort}:{settings.SwarmUIPort}"] = "1"
         };
         JObject body = new()
         {
             ["client_id"] = "me",
-            ["disk"] = Math.Max(1, plan.DiskGb),
+            ["label"] = settings.Label,
+            ["disk"] = Math.Max(1, settings.DiskGb),
             ["env"] = env
         };
-        if (!string.IsNullOrWhiteSpace(plan.TemplateHashId))
+        if (!string.IsNullOrWhiteSpace(settings.TemplateHashId))
         {
-            body["template_hash_id"] = plan.TemplateHashId;
+            body["template_hash_id"] = settings.TemplateHashId;
         }
-        else if (!string.IsNullOrWhiteSpace(plan.Image))
+        else
         {
-            body["image"] = plan.Image;
+            body["image"] = settings.Image;
             body["runtype"] = "args";
         }
-        if (!string.IsNullOrWhiteSpace(plan.Label))
-        {
-            body["label"] = plan.Label;
-        }
-        if (!string.IsNullOrWhiteSpace(plan.NetworkVolumeId))
+        if (!string.IsNullOrWhiteSpace(settings.NetworkVolumeId))
         {
             body["volume_info"] = new JObject
             {
                 ["create_new"] = false,
-                ["volume_id"] = plan.NetworkVolumeId,
-                ["mount_path"] = string.IsNullOrWhiteSpace(plan.VolumeMountPath) ? "/workspace" : plan.VolumeMountPath
+                ["volume_id"] = settings.NetworkVolumeId,
+                ["mount_path"] = string.IsNullOrWhiteSpace(settings.VolumeMountPath) ? "/workspace" : settings.VolumeMountPath
             };
         }
-        Logs.Info($"[VastAI Instances] Creating instance '{plan.Label}' from offer '{offerId}'...");
+        Logs.Info($"[VastAI Instances] Creating instance '{settings.Label}' from offer '{offerId}'...");
         cancel.ThrowIfCancellationRequested();
-        JObject created = await ApiAsync(HttpMethod.Put, $"/api/v0/asks/{offerId}/", body, CancellationToken.None) as JObject;
+        JObject created = await Api.ApiAsync(HttpMethod.Put, $"/api/v0/asks/{offerId}/", body, CancellationToken.None) as JObject;
         if (created?["success"]?.Value<bool>() is not true)
         {
             throw new SwarmReadableErrorException($"Vast.ai rejected the instance creation: {created}");
@@ -377,10 +320,10 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
             ["rentable"] = new JObject { ["eq"] = true },
             ["rented"] = new JObject { ["eq"] = false },
             ["type"] = "on-demand",
-            ["allocated_storage"] = Math.Max(1, plan.DiskGb),
+            ["allocated_storage"] = Math.Max(1, settings.DiskGb),
             ["direct_port_count"] = new JObject { ["gte"] = MinDirectPorts }
         };
-        if (string.IsNullOrWhiteSpace(plan.TemplateHashId) && CloudBackendTypes.NeedsCuda13(plan.Image))
+        if (string.IsNullOrWhiteSpace(settings.TemplateHashId) && CloudBackendTypes.NeedsCuda13(settings.Image))
         {
             query["cuda_max_good"] = new JObject { ["gte"] = 13.0 };
         }
@@ -392,7 +335,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         {
             query["gpu_ram"] = new JObject { ["gte"] = minGpuRamMb };
         }
-        JObject resp = await ApiAsync(HttpMethod.Post, "/api/v0/bundles/", query, cancel) as JObject;
+        JObject resp = await Api.ApiAsync(HttpMethod.Post, "/api/v0/bundles/", query, cancel) as JObject;
         JArray offers = resp?["offers"] as JArray ?? [];
         return [.. offers.Where(o => string.IsNullOrWhiteSpace(gpuName) || string.Equals(o["gpu_name"]?.ToString(), gpuName, StringComparison.OrdinalIgnoreCase))
             .OrderBy(o => ((double?)o["dph_total"]) ?? double.MaxValue)];
@@ -402,77 +345,41 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     /// A part that fails comes back empty, so one unavailable list does not blank the form. Some API keys may not list volumes, which only leaves that dropdown empty.</summary>
     public async Task<JObject> ListAccountOptionsAsync(CancellationToken cancel = default)
     {
-        JArray gpus = [];
-        try
+        return new JObject
         {
-            gpus = GroupOffersByGpu(await SearchOffersAsync(cancel: cancel));
-        }
-        catch (Exception ex)
-        {
-            Logs.Warning($"[VastAI Instances] Could not list offers: {ex.Message}");
-        }
-        JArray volumes = [];
-        try
-        {
-            JToken resp = await ApiAsync(HttpMethod.Get, "/api/v0/volumes?owner=me&type=network_volume", null, cancel);
-            foreach (JToken t in resp?["volumes"] as JArray ?? [])
+            ["gpus"] = await Api.ListOrEmptyAsync("offers", async () => GroupOffersByGpu(await SearchOffersAsync(cancel: cancel))),
+            ["network_volumes"] = await Api.ListOrEmptyAsync("network volumes", () => ListVolumesAsync(cancel)),
+            ["instances"] = await Api.ListOrEmptyAsync("instances", async () => (await ListInstancesAsync(cancel)).Select(i => new JObject
             {
-                if (t is not JObject v)
-                {
-                    continue;
-                }
-                volumes.Add(new JObject { ["id"] = v["id"]?.ToString(), ["name"] = v["name"]?.ToString(), ["size_gb"] = ((int?)v["size"]) });
-            }
+                ["id"] = i["id"]?.ToString(),
+                ["label"] = i["label"]?.ToString(),
+                ["status"] = (i["actual_status"] ?? i["cur_state"])?.ToString(),
+                ["gpu"] = i["gpu_name"]?.ToString(),
+                ["num_gpus"] = (int?)i["num_gpus"]
+            })),
+            ["templates"] = await Api.ListOrEmptyAsync("templates", () => ListOwnTemplatesAsync(cancel))
+        };
+    }
+
+    /// <summary>The account's network volumes, or none if this API key may not list them.</summary>
+    async Task<IEnumerable<JObject>> ListVolumesAsync(CancellationToken cancel)
+    {
+        try
+        {
+            JToken resp = await Api.ApiAsync(HttpMethod.Get, "/api/v0/volumes?owner=me&type=network_volume", null, cancel);
+            return (resp?["volumes"] as JArray ?? []).OfType<JObject>().Select(v => new JObject { ["id"] = v["id"]?.ToString(), ["name"] = v["name"]?.ToString(), ["size_gb"] = (int?)v["size"] });
         }
         catch (CloudApiException ex) when (ex.Status is 401 or 403)
         {
             Logs.Debug($"[VastAI Instances] This API key cannot list network volumes ({ex.Status}); the volume list stays empty.");
+            return [];
         }
-        catch (Exception ex)
-        {
-            Logs.Warning($"[VastAI Instances] Could not list network volumes: {ex.Message}");
-        }
-        JArray instances = [];
-        try
-        {
-            foreach (JObject inst in await ListInstancesAsync(cancel))
-            {
-                instances.Add(new JObject
-                {
-                    ["id"] = inst["id"]?.ToString(),
-                    ["label"] = inst["label"]?.ToString(),
-                    ["status"] = (inst["actual_status"] ?? inst["cur_state"])?.ToString(),
-                    ["gpu"] = inst["gpu_name"]?.ToString(),
-                    ["num_gpus"] = ((int?)inst["num_gpus"])
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            Logs.Warning($"[VastAI Instances] Could not list instances: {ex.Message}");
-        }
-        JArray templates = [];
-        try
-        {
-            templates = await ListOwnTemplatesAsync(cancel);
-        }
-        catch (Exception ex)
-        {
-            Logs.Warning($"[VastAI Instances] Could not list templates: {ex.Message}");
-        }
-        return new JObject
-        {
-            ["gpus"] = gpus,
-            ["network_volumes"] = volumes,
-            ["instances"] = instances,
-            ["templates"] = templates
-        };
     }
 
     /// <summary>One entry per GPU model in <paramref name="offers"/>: its name, VRAM in GB (Vast reports MB), lowest price per hour and how many machines offer it.</summary>
-    internal static JArray GroupOffersByGpu(JArray offers)
+    internal static List<JObject> GroupOffersByGpu(JArray offers)
     {
-        JArray gpus = [];
+        List<JObject> gpus = [];
         foreach (IGrouping<string, JToken> group in offers.Where(o => !string.IsNullOrWhiteSpace(o["gpu_name"]?.ToString())).GroupBy(o => o["gpu_name"].ToString()))
         {
             gpus.Add(new JObject
@@ -487,17 +394,17 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     }
 
     /// <summary>The account's own templates. Vast's template search also returns public ones, so the result is filtered to this user.</summary>
-    public async Task<JArray> ListOwnTemplatesAsync(CancellationToken cancel = default)
+    async Task<IEnumerable<JObject>> ListOwnTemplatesAsync(CancellationToken cancel)
     {
-        string userId = (await ApiAsync(HttpMethod.Get, "/api/v0/users/current/", null, cancel))?["id"]?.ToString();
+        string userId = (await Api.ApiAsync(HttpMethod.Get, "/api/v0/users/current/", null, cancel))?["id"]?.ToString();
         if (!long.TryParse(userId, out long userNumber))
         {
             return [];
         }
         string filters = Uri.EscapeDataString(new JObject { ["creator_id"] = new JObject { ["eq"] = userNumber } }.ToString(Newtonsoft.Json.Formatting.None));
-        JToken resp = await ApiAsync(HttpMethod.Get, $"/api/v0/template/?select_filters={filters}", null, cancel);
-        JArray templates = [];
-        foreach (JObject tpl in (resp?["templates"] as JArray ?? resp as JArray ?? []).OfType<JObject>())
+        JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/api/v0/template/?select_filters={filters}", null, cancel);
+        List<JObject> templates = [];
+        foreach (JObject tpl in (resp?["templates"] as JArray ?? []).OfType<JObject>())
         {
             if (!string.Equals(tpl["creator_id"]?.ToString(), userId, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(tpl["hash_id"]?.ToString()))
             {
@@ -516,12 +423,12 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     }
 
     /// <summary>Lists the account's instances, one page, which is plenty for finding one by label. The v1 endpoint takes its filters as JSON-encoded query parameters, not a body.</summary>
-    public async Task<JArray> ListInstancesAsync(CancellationToken cancel = default)
+    public async Task<IEnumerable<JObject>> ListInstancesAsync(CancellationToken cancel = default)
     {
         string selectFilters = Uri.EscapeDataString(new JObject().ToString(Newtonsoft.Json.Formatting.None));
         string orderBy = Uri.EscapeDataString(new JArray(new JObject { ["col"] = "id", ["dir"] = "asc" }).ToString(Newtonsoft.Json.Formatting.None));
-        JToken resp = await ApiAsync(HttpMethod.Get, $"/api/v1/instances/?select_filters={selectFilters}&order_by={orderBy}&limit=50", null, cancel);
-        return [.. (resp?["instances"] as JArray ?? []).OfType<JObject>()];
+        JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/api/v1/instances/?select_filters={selectFilters}&order_by={orderBy}&limit=50", null, cancel);
+        return (resp?["instances"] as JArray ?? []).OfType<JObject>();
     }
 
     /// <summary>Waits until the address accepts a TCP connection, or refuses one (which still proves packets reach the container). False if it only timed out until <paramref name="until"/>.</summary>
@@ -565,7 +472,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     /// <summary>Gets an instance by ID, or null if it does not exist.</summary>
     public async Task<JObject> GetInstanceAsync(string id, CancellationToken cancel = default)
     {
-        JToken resp = await ApiAsync(HttpMethod.Get, $"/api/v0/instances/{id}/?owner=me", null, cancel, allowNotFound: true);
+        JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/api/v0/instances/{id}/?owner=me", null, cancel, allowNotFound: true);
         return resp?["instances"] as JObject;
     }
 
@@ -576,10 +483,9 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         {
             return;
         }
-        Logs.Info($"[VastAI Instances] Stopping instance '{ActiveInstanceId}'...");
         try
         {
-            await ApiAsync(HttpMethod.Put, $"/api/v0/instances/{ActiveInstanceId}/", new JObject { ["state"] = "stopped" }, cancel, allowNotFound: true);
+            await StopByIdAsync(ActiveInstanceId, cancel);
         }
         catch (CloudApiException ex) when (ex.Status is 400 or 409)
         {
@@ -587,7 +493,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         }
     }
 
-    /// <summary>Permanently destroys the instance and its container disk. A network volume is only detached.</summary>
+    /// <summary>Permanently destroys the instance and its container disk, then unbinds from it so the next Start creates a fresh one. A network volume is only detached.</summary>
     public async Task DestroyInstanceAsync(CancellationToken cancel = default)
     {
         if (string.IsNullOrWhiteSpace(ActiveInstanceId))
@@ -595,27 +501,19 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
             return;
         }
         Logs.Info($"[VastAI Instances] Destroying instance '{ActiveInstanceId}'...");
-        await ApiAsync(HttpMethod.Delete, $"/api/v0/instances/{ActiveInstanceId}/", null, cancel, allowNotFound: true);
+        await Api.ApiAsync(HttpMethod.Delete, $"/api/v0/instances/{ActiveInstanceId}/", null, cancel, allowNotFound: true);
+        ActiveInstanceId = "";
     }
 
-    /// <summary>Calls the Vast.ai console REST API via the shared client (see <see cref="CloudApiClient.ApiAsync"/>).</summary>
-    public Task<JToken> ApiAsync(HttpMethod method, string path, JObject body, CancellationToken cancel = default, bool allowNotFound = false)
-    {
-        return Api.ApiAsync(method, path, body, cancel, allowNotFound);
-    }
-
-    /// <summary>Label prefix of every instance this extension creates, used to recognise its orphans.</summary>
-    public const string ManagedLabelPrefix = "swarmui-cloudbackends";
-
-    /// <summary>Running instances on the account that this extension created (by default label, or by an ID it remembers), as <c>{id, name, status, cost_per_hr}</c>.</summary>
+    /// <inheritdoc/>
     public async Task<List<JObject>> ListManagedRunningAsync(ICollection<string> knownIds, CancellationToken cancel = default)
     {
         List<JObject> result = [];
-        foreach (JObject instance in (await ListInstancesAsync(cancel)).OfType<JObject>())
+        foreach (JObject instance in await ListInstancesAsync(cancel))
         {
             string label = instance["label"]?.ToString() ?? "";
             string status = instance["actual_status"]?.ToString() ?? "";
-            if ((label.StartsWith(ManagedLabelPrefix, StringComparison.OrdinalIgnoreCase) || knownIds.Contains(instance["id"]?.ToString() ?? "")) && status == "running")
+            if ((label.StartsWith(CloudBackendsBackend.ManagedNamePrefix, StringComparison.OrdinalIgnoreCase) || knownIds.Contains(instance["id"]?.ToString() ?? "")) && status == "running")
             {
                 result.Add(new JObject { ["id"] = instance["id"]?.ToString(), ["name"] = label, ["status"] = status, ["cost_per_hr"] = instance["dph_total"] });
             }
@@ -623,10 +521,10 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
         return result;
     }
 
-    /// <summary>Stops any instance on the account by ID (orphan cleanup). Keeps its disk.</summary>
-    public async Task StopInstanceByIdAsync(string instanceId, CancellationToken cancel = default)
+    /// <inheritdoc/>
+    public async Task StopByIdAsync(string instanceId, CancellationToken cancel = default)
     {
-        Logs.Info($"[VastAI Instances] Stopping instance '{instanceId}' on request...");
-        await ApiAsync(HttpMethod.Put, $"/api/v0/instances/{instanceId}/", new JObject { ["state"] = "stopped" }, cancel, allowNotFound: true);
+        Logs.Info($"[VastAI Instances] Stopping instance '{instanceId}'...");
+        await Api.ApiAsync(HttpMethod.Put, $"/api/v0/instances/{instanceId}/", new JObject { ["state"] = "stopped" }, cancel, allowNotFound: true);
     }
 }

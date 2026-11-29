@@ -10,7 +10,7 @@ namespace Hartsy.Extensions.CloudBackends.Core;
 public static class CloudBackendTypes
 {
     /// <summary>Default worker image for RunPod pods: the Hartsy RunPod worker, pinned to the release this version was tested with.</summary>
-    public const string DefaultRunPodImage = "kalebbroo/swarmui-worker-runpod:2.0.0-comfyui";
+    public const string DefaultRunPodImage = "kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference";
 
     /// <summary>Default worker image for Vast.ai instances: the Hartsy Vast.ai worker, pinned to the release this version was tested with.</summary>
     public const string DefaultVastImage = "kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference";
@@ -18,7 +18,7 @@ public static class CloudBackendTypes
     /// <summary>The Hartsy worker images the card suggests for each instance section's image field.</summary>
     public static readonly Dictionary<string, (string Image, string Label)[]> WorkerImages = new()
     {
-        ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, ComfyUI"), ("kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference", "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)")],
+        ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-runpod:2.0.0-comfyui", "Hartsy worker, ComfyUI")],
         ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")]
     };
 
@@ -29,29 +29,19 @@ public static class CloudBackendTypes
     }
 
     /// <summary>Hidden type record for the RunPod Serverless child backend.</summary>
-    public static BackendHandler.BackendType RunPodServerless;
+    public static readonly BackendHandler.BackendType RunPodServerless = BuildHidden<RunPodServerlessBackend>("runpod_serverless_hidden", "RunPod Serverless");
 
     /// <summary>Hidden type record for the RunPod GPU Pods child backend.</summary>
-    public static BackendHandler.BackendType RunPodPods;
+    public static readonly BackendHandler.BackendType RunPodPods = BuildHidden<RunPodPodsBackend>("runpod_pods_hidden", "RunPod GPU Pods");
 
     /// <summary>Hidden type record for the Vast.ai Serverless child backend.</summary>
-    public static BackendHandler.BackendType VastAI;
+    public static readonly BackendHandler.BackendType VastAI = BuildHidden<VastAIBackend>("vastai_serverless_hidden", "Vast.ai Serverless");
 
     /// <summary>Hidden type record for the Vast.ai Instances child backend.</summary>
-    public static BackendHandler.BackendType VastAIInstance;
+    public static readonly BackendHandler.BackendType VastAIInstance = BuildHidden<VastAIInstanceBackend>("vastai_instance_hidden", "Vast.ai Instances");
 
     /// <summary>Type record for the owner-gated swarm backend attached to a started cloud instance (see <see cref="OwnerBoundSwarmBackend"/>).</summary>
-    public static BackendHandler.BackendType OwnerBoundSwarm;
-
-    /// <summary>Builds the type records, once.</summary>
-    public static void Init()
-    {
-        RunPodServerless ??= BuildHidden<RunPodServerlessBackend>("runpod_serverless_hidden", "RunPod Serverless");
-        RunPodPods ??= BuildHidden<RunPodPodsBackend>("runpod_pods_hidden", "RunPod GPU Pods");
-        VastAI ??= BuildHidden<VastAIBackend>("vastai_serverless_hidden", "Vast.ai Serverless");
-        VastAIInstance ??= BuildHidden<VastAIInstanceBackend>("vastai_instance_hidden", "Vast.ai Instances");
-        OwnerBoundSwarm ??= BuildHidden<OwnerBoundSwarmBackend>("cloudbackends_owner_swarm_hidden", "Cloud Instance Swarm");
-    }
+    public static readonly BackendHandler.BackendType OwnerBoundSwarm = BuildHidden<OwnerBoundSwarmBackend>("cloudbackends_owner_swarm_hidden", "Cloud Instance Swarm");
 
     /// <summary>Builds a type record for internal use, mirroring <see cref="BackendHandler.RegisterBackendType"/> without adding it to the public registry.
     /// The settings class is searched on base types too, since a subclass of a core backend (<see cref="OwnerBoundSwarmBackend"/>) inherits its settings class and GetNestedTypes never returns inherited types.</summary>

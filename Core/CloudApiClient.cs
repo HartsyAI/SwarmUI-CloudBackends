@@ -4,7 +4,6 @@ using SwarmUI.Utils;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text;
 
 namespace Hartsy.Extensions.CloudBackends.Core;
 
@@ -25,7 +24,7 @@ public class CloudApiException(string providerName, int status, string detail) :
 /// <param name="errorMapper">Optionally turns a failed (status, detail) into a provider-specific exception, or null to use <see cref="CloudApiException"/>.</param>
 public class CloudApiClient(string providerName, string apiBase, string apiKey, Func<int, string, Exception> errorMapper = null)
 {
-    /// <summary>Shared HTTP client for provider REST calls.</summary>
+    /// <summary>Shared HTTP client for provider APIs and worker gateways (TLS to Vast.ai workers goes through <see cref="VastTls"/>).</summary>
     public static readonly HttpClient Http = NetworkBackendUtils.MakeHttpClient();
 
     /// <summary>Calls the provider's REST API and returns the parsed JSON, or null for an empty or non-JSON success body.
@@ -89,15 +88,29 @@ public class CloudApiClient(string providerName, string apiBase, string apiKey, 
         throw errorMapper?.Invoke(status, detail) ?? new CloudApiException(providerName, status, detail);
     }
 
+    /// <summary>One list the settings form offers as choices. Empty if it fails, so one unavailable list does not blank the form.</summary>
+    public async Task<JArray> ListOrEmptyAsync(string what, Func<Task<IEnumerable<JObject>>> list)
+    {
+        try
+        {
+            return new JArray(await list());
+        }
+        catch (Exception ex)
+        {
+            Logs.Warning($"[{providerName}] Could not list {what}: {ex.Message}");
+            return [];
+        }
+    }
+
     /// <summary>Waits until the SwarmUI at <paramref name="publicUrl"/> answers its API. A provider's proxy answers before the service
     /// inside is listening, so this is the real readiness gate. Throws a readable error if the deadline passes or the token is refused.</summary>
     /// <param name="publicUrl">The instance's SwarmUI (gateway) address.</param>
     /// <param name="deadline">When to give up.</param>
     /// <param name="failureHint">Provider-specific advice appended to the timeout error.</param>
+    /// <param name="workerToken">The instance's gateway token, sent as a Bearer token.</param>
+    /// <param name="client">HTTP client to use (<see cref="Http"/>, or one that trusts Vast.ai's CA).</param>
     /// <param name="cancel">Cancels the wait.</param>
-    /// <param name="workerToken">The instance's gateway token, sent as a Bearer token, or null for an unsecured SwarmUI.</param>
-    /// <param name="client">HTTP client to use (e.g. one that trusts Vast.ai's CA), or null for the default.</param>
-    public async Task WaitForSwarmAsync(string publicUrl, DateTime deadline, string failureHint, CancellationToken cancel = default, string workerToken = null, HttpClient client = null)
+    public async Task WaitForSwarmAsync(string publicUrl, DateTime deadline, string failureHint, string workerToken, HttpClient client, CancellationToken cancel)
     {
         Exception last = null;
         while (DateTime.UtcNow < deadline)
@@ -107,7 +120,7 @@ public class CloudApiClient(string providerName, string apiBase, string apiKey, 
             {
                 using CancellationTokenSource attempt = CancellationTokenSource.CreateLinkedTokenSource(cancel);
                 attempt.CancelAfter(TimeSpan.FromSeconds(30));
-                JObject session = await (client ?? Http).PostJson($"{publicUrl.TrimEnd('/')}/API/GetNewSession", [], workerToken is null ? null : req => req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", workerToken), attempt.Token);
+                JObject session = await client.PostJson($"{publicUrl.TrimEnd('/')}/API/GetNewSession", [], req => req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", workerToken), attempt.Token);
                 if (session?["error_id"]?.ToString() == "worker_unauthorized")
                 {
                     throw new SwarmReadableErrorException($"The SwarmUI at {publicUrl} refused this backend's token. If you created that instance yourself, set the worker token in its worker config to match, or let this backend create the instance.");

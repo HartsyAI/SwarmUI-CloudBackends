@@ -59,22 +59,55 @@ public static class CloudBackendsWebAPI
         }
     }
 
-    /// <summary>The user's permitted serverless backends under a card, optionally for one provider. Accepts the card's ID or a serverless backend's own ID.</summary>
-    static List<CloudBackendBase> UserServerless(Session session, int backendId, string provider)
+    /// <summary>The user's permitted serverless backends under a card (or under every card, for null), optionally for one provider. Accepts the card's ID or a serverless backend's own ID.</summary>
+    static List<CloudBackendBase> UserServerless(Session session, int? backendId, string provider)
     {
         return [.. Program.Backends.RunningBackendsOfType<CloudBackendBase>()
-            .Where(b => b.BackendData?.ID == backendId || b.BackendData?.AbstractParent?.ID == backendId)
+            .Where(b => backendId is null || b.BackendData?.ID == backendId || b.BackendData?.AbstractParent?.ID == backendId)
             .Where(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session))
-            .Where(b => string.IsNullOrWhiteSpace(provider) || CloudBackendsBackend.Providers.Any(d => d.Prefix.Equals(provider, StringComparison.OrdinalIgnoreCase) && d.Type().ID == b.HandlerTypeData.ID))];
+            .Where(b => string.IsNullOrWhiteSpace(provider) || CloudBackendsBackend.Providers.Any(d => d.Prefix.Equals(provider, StringComparison.OrdinalIgnoreCase) && d.Type.ID == b.HandlerTypeData.ID))];
+    }
+
+    /// <summary>Creates the user's serverless backends under a card (or under every card, for null), optionally for one provider, and waits for them to start. One that cannot start is skipped.</summary>
+    static async Task EnsureUserServerless(Session session, int? backendId, string provider)
+    {
+        foreach (CloudBackendsBackend parent in Program.Backends.RunningBackendsOfType<CloudBackendsBackend>().Where(p => backendId is null || p.BackendData?.ID == backendId))
+        {
+            foreach (CloudBackendsBackend.ProviderDef def in CloudBackendsBackend.Providers.Where(d => !d.IsInstance && (string.IsNullOrWhiteSpace(provider) || d.Prefix.Equals(provider, StringComparison.OrdinalIgnoreCase))))
+            {
+                try
+                {
+                    AbstractT2IBackend child = await parent.EnsureChildForUser(session.User, def);
+                    if (child is not null)
+                    {
+                        await CloudBackendsBackend.WaitForChildReady(child);
+                    }
+                }
+                catch (SwarmReadableErrorException ex)
+                {
+                    Logs.Debug($"[CloudBackends] Could not prepare {def.Label}: {ex.Message}");
+                }
+            }
+        }
     }
 
     /// <summary>IDs of instances the user's backends have attached, are starting, or still hold, which are therefore not orphans.</summary>
     static HashSet<string> AttachedInstanceIds(Session session)
     {
         return [.. Program.Backends.RunningBackendsOfType<CloudInstanceBackendBase>()
-            .Where(b => b.OwnerUserId == session.User.UserID && (b.ChildBackend is not null || b.Starting || b.HoldsInstance) && !string.IsNullOrWhiteSpace(b.Provider?.ActiveInstanceId))
+            .Where(b => b.OwnerUserId == session.User.UserID && (b.ChildBackend is not null || b.Starting || b.HasBillableInstance) && !string.IsNullOrWhiteSpace(b.Provider?.ActiveInstanceId))
             .Select(b => b.Provider.ActiveInstanceId)];
     }
+
+    /// <summary>A provider whose leftover machines the orphan routes find and stop: the ID the routes use, its name and permission, what it calls a machine, and the backend type that remembers the machines it created.</summary>
+    record class OrphanSource(string ID, string Name, string KeyType, PermInfo Permission, string Section, string Item, string BackendTypeName, Func<string, ICloudInstanceProvider> MakeProvider);
+
+    /// <summary>Every provider that can have orphans.</summary>
+    static readonly OrphanSource[] OrphanSources =
+    [
+        new("runpod", "RunPod", "runpod_api", CloudBackends.PermUseRunPodPods, "RunPod GPU Pods", "pod", nameof(RunPodPodsBackend), key => new RunPodPodsProvider(key, new RunPodPodsBackend.Settings())),
+        new("vastai", "Vast.ai", "vastai_api", CloudBackends.PermUseVastAIInstances, "Vast.ai Instances", "instance", nameof(VastAIInstanceBackend), key => new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings()))
+    ];
 
     /// <summary>The user's instance backend under a card, spawned on their own API key if they have none yet. Accepts the card's ID or the instance backend's own ID.
     /// Throws a readable error if it cannot be found or started.</summary>
@@ -202,33 +235,10 @@ public static class CloudBackendsWebAPI
     public static async Task<JObject> CloudRefreshModels(Session session, [API.APIParameter("ID of the 'Cloud Backends' card to discover for. 0 for every card.")] int backend_id = 0,
         [API.APIParameter("Provider to discover for: 'RunPodServerless_' or 'VastAI_'. Empty for all.")] string provider = "")
     {
-        bool InScope(CloudBackendsBackend.ProviderDef def)
-        {
-            return string.IsNullOrWhiteSpace(provider) || def.Prefix.Equals(provider, StringComparison.OrdinalIgnoreCase);
-        }
-        foreach (CloudBackendsBackend parent in Program.Backends.RunningBackendsOfType<CloudBackendsBackend>().Where(p => backend_id == 0 || p.BackendData?.ID == backend_id))
-        {
-            foreach (CloudBackendsBackend.ProviderDef def in CloudBackendsBackend.Providers.Where(d => !d.IsInstance && InScope(d)))
-            {
-                try
-                {
-                    AbstractT2IBackend child = await parent.EnsureChildForUser(session.User, def);
-                    if (child is not null)
-                    {
-                        await CloudBackendsBackend.WaitForChildReady(child);
-                    }
-                }
-                catch (SwarmReadableErrorException)
-                {
-                    // Intentionally empty.
-                }
-            }
-        }
-        CloudBackendBase[] backends = [.. (backend_id == 0
-                ? Program.Backends.RunningBackendsOfType<CloudBackendBase>().Where(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session))
-                : UserServerless(session, backend_id, provider))
-            .Where(b => CloudBackendsBackend.Providers.Any(d => !d.IsInstance && InScope(d) && d.Type().ID == b.HandlerTypeData.ID))];
-        if (backends.Length is 0)
+        int? cardId = backend_id == 0 ? null : backend_id;
+        await EnsureUserServerless(session, cardId, provider);
+        List<CloudBackendBase> backends = UserServerless(session, cardId, provider);
+        if (backends.Count == 0)
         {
             CloudBackendBase broken = Program.Backends.AllBackends.Values
                 .Select(d => d.AbstractBackend)
@@ -402,14 +412,13 @@ public static class CloudBackendsWebAPI
         """)]
     public static async Task<JObject> CloudListRunPodOptions(Session session, [API.APIParameter("'SECURE' (default) or 'COMMUNITY'.")] string cloud_type = "SECURE")
     {
-        string key = session.User.GetGenericData("runpod_api", "key")?.Trim();
+        string key = CloudAccess.ApiKey(session.User, "runpod_api");
         if (string.IsNullOrEmpty(key))
         {
             return Error("No RunPod API key set. Add one in User Settings, API Keys, RunPod, then reopen this form.", "no_api_key");
         }
         string cloud = string.Equals(cloud_type, "COMMUNITY", StringComparison.OrdinalIgnoreCase) ? "COMMUNITY" : "SECURE";
-        using RunPodPodsProvider provider = new(key, new RunPodPodPlan { CloudType = cloud });
-        return await provider.ListAccountOptionsAsync(cloud);
+        return await new RunPodPodsProvider(key, new RunPodPodsBackend.Settings()).ListAccountOptionsAsync(cloud);
     }
 
     [API.APIDescription("Lists what the user's Vast.ai account can use right now, for the card's dropdowns: GPU models on offer (single-GPU machines) with their lowest price, network volumes, instances and templates.",
@@ -421,13 +430,12 @@ public static class CloudBackendsWebAPI
         """)]
     public static async Task<JObject> VastAIListInstanceOptions(Session session)
     {
-        string key = session.User.GetGenericData("vastai_api", "key")?.Trim();
+        string key = CloudAccess.ApiKey(session.User, "vastai_api");
         if (string.IsNullOrEmpty(key))
         {
             return Error("No Vast.ai API key set. Add one in User Settings, API Keys, Vast.ai, then reopen this form.", "no_api_key");
         }
-        using VastAIInstanceProvider provider = new(key, new VastAIInstancePlan());
-        return await provider.ListAccountOptionsAsync();
+        return await new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings()).ListAccountOptionsAsync();
     }
 
     [API.APIDescription("Lists the user's serverless endpoints on one provider, for the card's dropdown. 'id' is the value the Endpoint setting takes: the endpoint's ID on RunPod, its name on Vast.ai.",
@@ -450,7 +458,7 @@ public static class CloudBackendsWebAPI
         {
             return Error($"You do not have permission to use {keyName} serverless backends.", "no_permission");
         }
-        string key = session.User.GetGenericData(keyType, "key")?.Trim();
+        string key = CloudAccess.ApiKey(session.User, keyType);
         if (string.IsNullOrEmpty(key))
         {
             return Error($"No {keyName} API key set. Add one in User Settings, API Keys, {keyName}, then reopen this form.", "no_api_key");
@@ -470,7 +478,7 @@ public static class CloudBackendsWebAPI
                     "is_instance": true,
                     "guide_url": "https://github.com/HartsyAI/SwarmUI-CloudBackends/blob/main/docs/setup/runpod-pods.md",
                     "advanced_fields": ["RunPodPods_TemplateId", "..."],
-                    "images": [{"image": "kalebbroo/swarmui-worker-runpod:2.0.0-comfyui", "label": "Hartsy worker, ComfyUI"}], // only for instance providers
+                    "images": [{"image": "kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference", "label": "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"}], // only for instance providers
                     "item_label": "Pod", // only for instance providers
                     "start_call": "CloudStartPod",
                     "start_call_ws": "CloudStartPodWS",
@@ -575,7 +583,6 @@ public static class CloudBackendsWebAPI
             WorkerSlot slot = backend.FindSlot(worker_id);
             if (slot is not null)
             {
-                backend.CheckPermission(session);
                 await backend.RemoveSlotAsync(slot, $"stopped by {session.User.UserID}");
                 return new JObject { ["success"] = true };
             }
@@ -596,24 +603,7 @@ public static class CloudBackendsWebAPI
         """)]
     public static async Task<JObject> CloudValidateBackend(Session session, [API.APIParameter("ID of the 'Cloud Backends' card (or of one of its serverless backends).")] int backend_id)
     {
-        foreach (CloudBackendsBackend parent in Program.Backends.RunningBackendsOfType<CloudBackendsBackend>().Where(p => p.BackendData?.ID == backend_id))
-        {
-            foreach (CloudBackendsBackend.ProviderDef def in CloudBackendsBackend.Providers.Where(d => !d.IsInstance && parent.IsProviderEnabled(d)))
-            {
-                try
-                {
-                    AbstractT2IBackend child = await parent.EnsureChildForUser(session.User, def);
-                    if (child is not null)
-                    {
-                        await CloudBackendsBackend.WaitForChildReady(child);
-                    }
-                }
-                catch (SwarmReadableErrorException ex)
-                {
-                    Logs.Debug($"[CloudBackends] Could not prepare {def.Label} for validation: {ex.Message}");
-                }
-            }
-        }
+        await EnsureUserServerless(session, backend_id, "");
         List<CloudBackendBase> backends = UserServerless(session, backend_id, "");
         if (backends.Count == 0 && Program.Backends.AllBackends.TryGetValue(backend_id, out BackendHandler.BackendData card) && card.AbstractBackend is CloudBackendsBackend && card.AbstractBackend.Status is BackendStatus.WAITING or BackendStatus.LOADING)
         {
@@ -634,7 +624,7 @@ public static class CloudBackendsWebAPI
             }
             catch (SwarmReadableErrorException ex)
             {
-                entry["findings"] = new JArray(new JObject { ["level"] = "error", ["message"] = ex.Message });
+                entry["findings"] = new JArray(ICloudProvider.Finding("error", ex.Message));
             }
             results.Add(entry);
         }
@@ -670,44 +660,27 @@ public static class CloudBackendsWebAPI
         HashSet<string> attached = AttachedInstanceIds(session);
         JArray orphans = [];
         JArray errors = [];
-        string runpodKey = session.User.GetGenericData("runpod_api", "key")?.Trim();
-        if (!string.IsNullOrEmpty(runpodKey) && session.User.HasPermission(CloudBackends.PermUseRunPodPods))
+        foreach (OrphanSource source in OrphanSources)
         {
+            string key = CloudAccess.ApiKey(session.User, source.KeyType);
+            if (string.IsNullOrEmpty(key) || !session.User.HasPermission(source.Permission))
+            {
+                continue;
+            }
             try
             {
-                using RunPodPodsProvider provider = new(runpodKey, new RunPodPodPlan());
-                foreach (JObject pod in await provider.ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, nameof(RunPodPodsBackend))))
+                foreach (JObject machine in await source.MakeProvider(key).ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, source.BackendTypeName)))
                 {
-                    if (!attached.Contains(pod["id"]?.ToString() ?? ""))
+                    if (!attached.Contains(machine["id"]?.ToString() ?? ""))
                     {
-                        pod["provider"] = "runpod";
-                        orphans.Add(pod);
+                        machine["provider"] = source.ID;
+                        orphans.Add(machine);
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                errors.Add(new JObject { ["provider"] = "runpod", ["error"] = ex.Message });
-            }
-        }
-        string vastKey = session.User.GetGenericData("vastai_api", "key")?.Trim();
-        if (!string.IsNullOrEmpty(vastKey) && session.User.HasPermission(CloudBackends.PermUseVastAIInstances))
-        {
-            try
-            {
-                using VastAIInstanceProvider provider = new(vastKey, new VastAIInstancePlan());
-                foreach (JObject instance in await provider.ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, nameof(VastAIInstanceBackend))))
-                {
-                    if (!attached.Contains(instance["id"]?.ToString() ?? ""))
-                    {
-                        instance["provider"] = "vastai";
-                        orphans.Add(instance);
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                errors.Add(new JObject { ["provider"] = "vastai", ["error"] = ex.Message });
+                errors.Add(new JObject { ["provider"] = source.ID, ["error"] = ex.Message });
             }
         }
         return new JObject { ["orphans"] = orphans, ["errors"] = errors };
@@ -724,36 +697,22 @@ public static class CloudBackendsWebAPI
         {
             return Error("That instance is attached to one of your Cloud Backends cards; stop it from the card instead.", "not_orphan");
         }
-        if (provider == "runpod")
+        OrphanSource source = OrphanSources.FirstOrDefault(s => s.ID == provider);
+        if (source is null)
         {
-            string key = session.User.GetGenericData("runpod_api", "key")?.Trim();
-            if (string.IsNullOrEmpty(key) || !session.User.HasPermission(CloudBackends.PermUseRunPodPods))
-            {
-                return Error("You need a RunPod API key and the RunPod GPU Pods permission to do this.", "no_api_key");
-            }
-            using RunPodPodsProvider pods = new(key, new RunPodPodPlan());
-            if (!(await pods.ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, nameof(RunPodPodsBackend)))).Any(p => p["id"]?.ToString() == resource_id))
-            {
-                return Error($"No running pod '{resource_id}' created by Cloud Backends was found on your RunPod account.", "orphan_not_found");
-            }
-            await pods.StopPodByIdAsync(resource_id);
-            return new JObject { ["success"] = true };
+            return Error($"Unknown provider '{provider}'. Use 'runpod' or 'vastai'.", "invalid_provider");
         }
-        if (provider == "vastai")
+        string key = CloudAccess.ApiKey(session.User, source.KeyType);
+        if (string.IsNullOrEmpty(key) || !session.User.HasPermission(source.Permission))
         {
-            string key = session.User.GetGenericData("vastai_api", "key")?.Trim();
-            if (string.IsNullOrEmpty(key) || !session.User.HasPermission(CloudBackends.PermUseVastAIInstances))
-            {
-                return Error("You need a Vast.ai API key and the Vast.ai Instances permission to do this.", "no_api_key");
-            }
-            using VastAIInstanceProvider instances = new(key, new VastAIInstancePlan());
-            if (!(await instances.ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, nameof(VastAIInstanceBackend)))).Any(i => i["id"]?.ToString() == resource_id))
-            {
-                return Error($"No running instance '{resource_id}' created by Cloud Backends was found on your Vast.ai account.", "orphan_not_found");
-            }
-            await instances.StopInstanceByIdAsync(resource_id);
-            return new JObject { ["success"] = true };
+            return Error($"You need a {source.Name} API key and the {source.Section} permission to do this.", "no_api_key");
         }
-        return Error($"Unknown provider '{provider}'. Use 'runpod' or 'vastai'.", "invalid_provider");
+        ICloudInstanceProvider machines = source.MakeProvider(key);
+        if (!(await machines.ListManagedRunningAsync(CloudInstanceBackendBase.KnownInstances(session.User, source.BackendTypeName))).Any(m => m["id"]?.ToString() == resource_id))
+        {
+            return Error($"No running {source.Item} '{resource_id}' created by Cloud Backends was found on your {source.Name} account.", "orphan_not_found");
+        }
+        await machines.StopByIdAsync(resource_id);
+        return new JObject { ["success"] = true };
     }
 }

@@ -1,5 +1,4 @@
 using SwarmUI.Backends;
-using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 

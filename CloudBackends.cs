@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using FreneticUtilities.FreneticExtensions;
 using Hartsy.Extensions.CloudBackends.Core;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
@@ -50,7 +49,6 @@ public class CloudBackends : Extension
 
     public override void OnInit()
     {
-        CloudBackendTypes.Init();
         Program.Backends.RegisterBackendType<CloudBackendsBackend>("cloud_backends", "Cloud Backends", "Rents GPU capacity from RunPod or Vast.ai. Enable one or more providers in the settings below.", CanLoadFast: true);
         RegisterApiKey("runpod_api", "RunPod", "https://console.runpod.io/user/credentials",
             "Enter your RunPod API key. Create one in <a href='https://console.runpod.io/user/credentials' target='_blank'>RunPod Credentials</a>. Used for both Serverless and GPU Pod backends.");
@@ -97,7 +95,7 @@ public class CloudBackends : Extension
             string targetType = p.UserInput.Get(T2IParamTypes.BackendType, "Any") ?? "Any";
             foreach (CloudBackendsBackend.ProviderDef def in CloudBackendsBackend.Providers.Where(d => !d.IsInstance))
             {
-                if (targetType.Equals(def.Type().ID, StringComparison.OrdinalIgnoreCase))
+                if (targetType.Equals(def.Type.ID, StringComparison.OrdinalIgnoreCase))
                 {
                     Exception lastFail = null;
                     bool ready = false;
@@ -142,44 +140,26 @@ public class CloudBackends : Extension
     static void RegisterApiKey(string keyType, string title, string createLink, string infoHtml)
     {
         BasicAPIFeatures.AcceptedAPIKeyTypes.Add(keyType);
-        try
+        if (!UserUpstreamApiKeys.KeysByType.ContainsKey(keyType))
         {
-            if (!UserUpstreamApiKeys.KeysByType.ContainsKey(keyType))
-            {
-                UserUpstreamApiKeys.Register(new UserUpstreamApiKeys.ApiKeyInfo(
-                    KeyType: keyType,
-                    JSPrefix: keyType.Replace("_api", "").Replace("_", ""),
-                    Title: title,
-                    CreateLink: createLink,
-                    InfoHtml: new HtmlString(infoHtml)));
-            }
-        }
-        catch (Exception ex)
-        {
-            Logs.Error($"[CloudBackends] Failed to register API key '{keyType}': {ex.Message}");
+            UserUpstreamApiKeys.Register(new UserUpstreamApiKeys.ApiKeyInfo(
+                KeyType: keyType,
+                JSPrefix: keyType.Replace("_api", ""),
+                Title: title,
+                CreateLink: createLink,
+                InfoHtml: new HtmlString(infoHtml)));
         }
     }
 
     /// <summary>Lists a serverless type's discovered models to the browser.</summary>
     static void RegisterModelProvider<T>(string backendTypeId) where T : CloudBackendBase
     {
-        try
+        ModelsAPI.ExtraModelProviders[backendTypeId] = (string subtype) =>
         {
-            if (!ModelsAPI.ExtraModelProviders.ContainsKey(backendTypeId))
-            {
-                ModelsAPI.ExtraModelProviders[backendTypeId] = (string subtype) =>
-                {
-                    T[] backs = [.. Program.Backends.RunningBackendsOfType<T>().Where(b => b.RemoteModels is not null)];
-                    IEnumerable<Dictionary<string, JObject>> sets = backs
-                        .Select(b => b.RemoteModels.GetValueOrDefault(subtype))
-                        .Where(s => s is not null);
-                    return sets.Any() ? sets.Aggregate((a, b) => a.Union(b).PairsToDictionary(false)) : [];
-                };
-            }
-        }
-        catch (Exception ex)
-        {
-            Logs.Error($"[CloudBackends] Failed to register model provider for '{backendTypeId}': {ex.Message}");
-        }
+            Dictionary<string, JObject>[] sets = [.. Program.Backends.RunningBackendsOfType<T>()
+                .Select(b => b.RemoteModels?.GetValueOrDefault(subtype))
+                .Where(s => s is not null)];
+            return sets.Length > 0 ? sets.Aggregate((a, b) => a.Union(b).PairsToDictionary(false)) : [];
+        };
     }
 }

@@ -97,7 +97,7 @@ The setup guides walk through the settings that matter, in order:
 - [Vast.ai Serverless](docs/setup/vastai-serverless.md): the worker image, template, endpoint (Min Load 0, an inactivity timeout) and workergroup.
 - [Vast.ai Instances](docs/setup/vastai-instances.md): the image, GPU, disk, network volume, the failsafes, and the Start and Stop buttons.
 
-**Already running the version 1 RunPod image (`kalebbroo/swarmui-runpod`)?** It keeps working, in single-worker compatibility mode: one worker at a time, kept alive with keepalive jobs as before, and without an access token on the worker. Move the endpoint to `kalebbroo/swarmui-worker-runpod` when you want scaling and a secured worker; your network volume works with both.
+**Still on the version 1 RunPod image (`kalebbroo/swarmui-runpod`)?** It is no longer supported. Move the endpoint to `kalebbroo/swarmui-worker-runpod`; your network volume works with it as it is.
 
 ## Keeping costs under control
 
@@ -144,8 +144,7 @@ Everything the card does is available through SwarmUI's API. See [docs/APIRoutes
 |---|---|
 | `RunPod rejected the API key` / `Vast.ai rejected the API key` | Check the key in User Settings ▸ API Keys. |
 | `RunPod endpoint '...' was not found` | Check the Endpoint ID, and that the endpoint belongs to your account. |
-| `The RunPod worker image is too old` | The endpoint runs an image that is neither the version 1 nor the version 2 worker. Point it at `kalebbroo/swarmui-worker-runpod` 2.0.0 or later. |
-| `...version 1 worker image, which supports one worker at a time` | The version 1 image can hold only one worker. Move the endpoint to `kalebbroo/swarmui-worker-runpod` to run more. |
+| `The RunPod worker image is too old` | The endpoint runs the version 1 worker image, or another image that cannot lease workers. Point it at `kalebbroo/swarmui-worker-runpod` 2.0.0 or later. |
 | `No RunPod worker picked up the lease` / `No Vast.ai worker became available` | The provider had no GPU for you in time. Check the endpoint's max workers and GPU choices, or raise Startup Timeout. |
 | `worker ... is running SwarmUI with no backend configured` | The worker image is not a Hartsy worker image, or is broken. |
 | `worker ... refused its lease token` | The worker was released (idle, or stopped). The next generation starts a new one. |

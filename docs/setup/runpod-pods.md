@@ -62,9 +62,9 @@ When you pick the volume's data center, check that it has the GPU you want: pods
    |---|---|
    | Pod | Leave on **(create one for me)**. The card then creates a pod for you, and finds it again next time. |
    | Delete On Stop | Leave on. Stop Pod then deletes the pod the card created, and the next Start makes a fresh one; your models stay on the network volume. Off only pauses it, but RunPod clears a paused pod's disk anyway, and a paused pod can come back without a GPU. |
-   | Image | Leave the default (the Hartsy RunPod worker with ComfyUI), or pick the HartsyInference version from the suggestions. |
+   | Image | Leave the default (the Hartsy RunPod worker with HartsyInference, Hartsy's own engine; it needs a CUDA 13 GPU host), or pick the ComfyUI version from the suggestions. |
    | GPU | The GPU to rent. **(cheapest available)** takes the cheapest one that's free. 16 GB of VRAM or more; 24 GB for large models like Flux. |
-   | Container Disk | `30 GB` or more for the ComfyUI image (`50 GB` is the default). |
+   | Container Disk | `20 GB` or more for the HartsyInference image, `30 GB` or more for ComfyUI (`50 GB` is the default). |
    | Network Volume | Your volume from Step 4. The pod is created in its data center, so **Data Center** greys out. |
    | Cloud | **Secure Cloud** is more reliable; **Community Cloud** is cheaper. |
 

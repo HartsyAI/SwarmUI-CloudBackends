@@ -1,9 +1,6 @@
-using FreneticUtilities.FreneticDataSyntax;
-using Hartsy.Extensions.CloudBackends;
 using Hartsy.Extensions.CloudBackends.Core;
 using SwarmUI.Accounts;
 using SwarmUI.Core;
-using SwarmUI.DataHolders;
 using SwarmUI.Utils;
 
 namespace Hartsy.Extensions.CloudBackends.Providers.VastAI;
@@ -17,10 +14,10 @@ public class VastAIInstanceBackend : CloudInstanceBackendBase
         /// <summary>Existing instance to use, or blank to find or create one by <see cref="Label"/>.</summary>
         public string InstanceId = "";
 
-        /// <summary>Port SwarmUI listens on inside the instance.</summary>
+        /// <summary>Port SwarmUI listens on inside the instance, declared to Vast by a Docker -p flag in the create <c>env</c>.</summary>
         public int SwarmUIPort = 7801;
 
-        /// <summary>Stop destroys the instance instead of pausing it.</summary>
+        /// <summary>If true, releasing an instance this card found or created (Stop, a failsafe, or shutdown) destroys it; if false it is only stopped, so it can resume. An instance named in <see cref="InstanceId"/> is the user's own and is only ever stopped.</summary>
         public bool DeleteOnStop = true;
 
         /// <summary>Label for created instances, used to find the instance again. Always set by the card, unique per backend and user.</summary>
@@ -32,7 +29,7 @@ public class VastAIInstanceBackend : CloudInstanceBackendBase
         /// <summary>Vast.ai template to create instances from instead of an image.</summary>
         public string TemplateHashId = "";
 
-        /// <summary>GPU model to rent (Vast's gpu_name, e.g. "RTX 4090"), or blank for the cheapest suitable one.</summary>
+        /// <summary>GPU model to rent (Vast's gpu_name, e.g. "RTX 4090"), or blank for the cheapest single GPU with at least <see cref="VastAIInstanceProvider.DefaultMinGpuRamMb"/> of VRAM.</summary>
         public string GpuName = "";
 
         /// <summary>Container disk size in GB.</summary>
@@ -58,46 +55,19 @@ public class VastAIInstanceBackend : CloudInstanceBackendBase
     /// <inheritdoc/>
     protected override ICloudInstanceProvider CreateProvider(string apiKey)
     {
-        Settings config = InstConfig;
-        return new VastAIInstanceProvider(apiKey, new VastAIInstancePlan
-        {
-            InstanceId = config.InstanceId?.Trim() ?? "",
-            PersistedId = PersistedInstanceId ?? "",
-            SwarmUIPort = config.SwarmUIPort,
-            Label = string.IsNullOrWhiteSpace(config.Label) ? "swarmui-cloudbackends" : config.Label.Trim(),
-            Image = config.Image?.Trim() ?? "",
-            TemplateHashId = config.TemplateHashId?.Trim() ?? "",
-            GpuName = config.GpuName?.Trim() ?? "",
-            DiskGb = config.DiskGb,
-            NetworkVolumeId = config.NetworkVolumeId?.Trim() ?? "",
-            VolumeMountPath = config.VolumeMountPath?.Trim() ?? "/workspace",
-            WorkerToken = WorkerToken ?? "",
-            DeleteOnStop = config.DeleteOnStop
-        });
+        return new VastAIInstanceProvider(apiKey, InstConfig, PersistedInstanceId, WorkerToken);
     }
 
     /// <inheritdoc/>
     protected override string GetApiKey(User user)
     {
-        string key = user?.GetGenericData("vastai_api", "key")?.Trim();
-        if (string.IsNullOrEmpty(key))
-        {
-            throw new SwarmReadableErrorException($"Vast.ai API key not configured for user '{user?.UserID}'. Set it in User Settings, API Keys, Vast.ai.");
-        }
-        return key;
+        return CloudAccess.RequireApiKey(user, "vastai_api", "Vast.ai");
     }
 
     /// <inheritdoc/>
     public override void CheckPermission(Session session)
     {
-        if (session?.User is null)
-        {
-            return;
-        }
-        if (!session.User.HasPermission(CloudBackends.PermUseVastAIInstances))
-        {
-            throw new SwarmReadableErrorException("You do not have permission to use Vast.ai Instance backends.");
-        }
+        CloudAccess.RequirePermission(session, CloudBackends.PermUseVastAIInstances, "Vast.ai Instance");
     }
 
     /// <inheritdoc/>
@@ -120,10 +90,6 @@ public class VastAIInstanceBackend : CloudInstanceBackendBase
     /// <remarks>Vast instances serve HTTPS with Vast's own CA, which the child cannot verify, so it goes through a pinned relay. A failed attach leaves the previous relay listening, so it is closed before being replaced.</remarks>
     protected override string GetChildAddress(string publicUrl)
     {
-        if (!publicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-            return publicUrl;
-        }
         VastTlsRelay old = Relay;
         Relay = new VastTlsRelay(publicUrl);
         if (old is not null)

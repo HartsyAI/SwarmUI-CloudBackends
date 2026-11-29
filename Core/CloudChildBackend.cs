@@ -15,9 +15,8 @@ internal static class CloudChildBackend
     /// <param name="address">The worker's SwarmUI (gateway) address.</param>
     /// <param name="title">Display title for the child.</param>
     /// <param name="connectTimeoutSec">Connection budget; the child gets a quarter of it per attempt.</param>
-    /// <param name="authorizationHeader">Full <c>Authorization</c> header value (e.g. <c>Bearer ...</c>) the worker's gateway requires, or null.
-    /// Core's swarm backend sends it on every HTTP call and WebSocket, and its generating children inherit it.</param>
-    public static BackendHandler.BackendData Attach(AbstractT2IBackend owner, string address, string title, int connectTimeoutSec, string authorizationHeader = null)
+    /// <param name="workerToken">Bearer token the worker's gateway requires. Core's swarm backend sends it on every HTTP call and WebSocket, and its generating children inherit it.</param>
+    public static BackendHandler.BackendData Attach(AbstractT2IBackend owner, string address, string title, int connectTimeoutSec, string workerToken)
     {
         SwarmSwarmBackend.SwarmSwarmBackendSettings settings = new()
         {
@@ -26,7 +25,7 @@ internal static class CloudChildBackend
             AllowForwarding = false,
             AllowWebsocket = true,
             ConnectionAttemptTimeoutSeconds = Math.Max(30, connectTimeoutSec / 4),
-            AuthorizationHeader = authorizationHeader ?? ""
+            AuthorizationHeader = $"Bearer {workerToken}"
         };
         return owner.Handler.AddNewNonrealBackend(CloudBackendTypes.OwnerBoundSwarm, owner.BackendData, settings, newData =>
         {
@@ -42,10 +41,6 @@ internal static class CloudChildBackend
     /// <summary>Removes an attached child and its whole subtree. Safe to call with a child that is already gone.</summary>
     public static async Task DetachAsync(BackendHandler handler, BackendHandler.BackendData child, string providerName)
     {
-        if (child is null)
-        {
-            return;
-        }
         try
         {
             await handler.DeleteById(child.ID);

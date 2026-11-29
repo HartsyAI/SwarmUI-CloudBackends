@@ -2,11 +2,6 @@ using Newtonsoft.Json.Linq;
 
 namespace Hartsy.Extensions.CloudBackends.Core;
 
-/// <summary>The provider can hold no more workers right now; a request should wait for one it already has, not fail.</summary>
-public class WorkerLimitReachedException(string message) : SwarmUI.Utils.SwarmReadableErrorException(message)
-{
-}
-
 /// <summary>What a lease asks the provider for. Mirrors the backend's settings at the time of the request.</summary>
 public class LeaseRequest
 {
@@ -16,22 +11,19 @@ public class LeaseRequest
     /// <summary>Seconds a new lease may wait for its first generation.</summary>
     public int StartupGraceSeconds;
 
-    /// <summary>Longest a single lease may last, in seconds.</summary>
-    public int MaxLeaseSeconds;
-
     /// <summary>Longest to wait for a worker to be assigned and answer, in seconds.</summary>
     public int StartupTimeoutSec;
-
-    /// <summary>Polling interval while waiting, in milliseconds.</summary>
-    public int PollIntervalMs;
 }
 
 /// <summary>A serverless cloud GPU provider as seen by <see cref="CloudBackendBase"/>, built per backend with the owner's API key and the endpoint.
 /// Every worker is held by one lease, a provider-native handle (a RunPod job, a Vast.ai session) that keeps the worker assigned while in use and lets it go when idle, which is what lets the provider's autoscaler see real demand and add workers.</summary>
 public interface ICloudProvider : IDisposable
 {
-    /// <summary>Most workers this provider can hold at once, whatever Max Workers says.</summary>
-    int WorkerLimit() => int.MaxValue;
+    /// <summary>The lease protocol this extension speaks. Workers older than this are refused.</summary>
+    const int RequiredProtocol = 2;
+
+    /// <summary>How often to poll while waiting for a worker, in milliseconds.</summary>
+    const int PollIntervalMs = 2000;
 
     /// <summary>Human-readable provider name shown in logs and status responses.</summary>
     string ProviderName { get; }
@@ -50,17 +42,23 @@ public interface ICloudProvider : IDisposable
     Task ReleaseLeaseAsync(CloudWorkerInfo worker);
 
     /// <summary>Cheap validation of credentials and endpoint, called at backend init. Throws readable errors.</summary>
-    Task ValidateAsync(CancellationToken cancel = default) => Task.CompletedTask;
+    Task ValidateAsync(CancellationToken cancel = default);
 
     /// <summary>Checks the endpoint's provider-side configuration against this backend's settings and returns findings,
     /// each <c>{ "level": "error"|"warning", "message": ... }</c>. Empty means nothing to report.</summary>
-    Task<JArray> CheckEndpointAsync(LeaseRequest request, int maxWorkers, CancellationToken cancel) => Task.FromResult(new JArray());
+    Task<JArray> CheckEndpointAsync(LeaseRequest request, int maxWorkers, CancellationToken cancel);
 
     /// <summary>The account's serverless endpoints, for the card's endpoint dropdown: each <c>{ "id", "name", "image", "max_workers" }</c>,
     /// where <c>id</c> is the value the EndpointId setting takes. Needs only the API key, not an endpoint.</summary>
-    Task<JArray> ListEndpointsAsync(CancellationToken cancel) => Task.FromResult(new JArray());
+    Task<JArray> ListEndpointsAsync(CancellationToken cancel);
 
     /// <summary>The URL this extension should use to reach a leased worker's gateway. Usually <see cref="CloudWorkerInfo.PublicUrl"/>;
     /// Vast.ai returns a loopback relay that verifies Vast's own certificate authority.</summary>
-    Task<string> GetConnectUrlAsync(CloudWorkerInfo worker) => Task.FromResult(worker.PublicUrl.TrimEnd('/'));
+    string GetConnectUrl(CloudWorkerInfo worker) => worker.PublicUrl;
+
+    /// <summary>Builds one validation finding.</summary>
+    static JObject Finding(string level, string message)
+    {
+        return new JObject { ["level"] = level, ["message"] = message };
+    }
 }

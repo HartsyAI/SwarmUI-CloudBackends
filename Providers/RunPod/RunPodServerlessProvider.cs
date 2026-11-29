@@ -1,10 +1,8 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text;
 using Hartsy.Extensions.CloudBackends.Core;
 using Newtonsoft.Json.Linq;
-using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.Utils;
 
@@ -23,34 +21,11 @@ public class RunPodApiException(int status, string message) : SwarmReadableError
 /// <summary><see cref="ICloudProvider"/> for RunPod Serverless (queue) endpoints running the Hartsy RunPod worker image (github.com/HartsyAI/RunPod-Worker-SwarmUI, version 2 or later).
 /// A lease is one async <c>{"action": "lease"}</c> job on a streaming handler (https://docs.runpod.io/serverless/workers/handler-functions). Its first streamed output carries
 /// the worker's proxy URL and a per-lease gateway token, and the job then holds the worker until it has been idle and ends it.
-/// A running lease occupies its worker, so a second queued lease is real queue pressure and RunPod's autoscaler adds a worker for it.
-/// Endpoints on the version 1 image (kalebbroo/swarmui-runpod) refuse the lease, and are held as Cloud Backends 1.x did: a wakeup job then keepalive jobs, with one worker at most.</summary>
+/// A running lease occupies its worker, so a second queued lease is real queue pressure and RunPod's autoscaler adds a worker for it.</summary>
 public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloudProvider
 {
-    /// <summary>Shared client for RunPod's APIs.</summary>
-    static readonly HttpClient Http = NetworkBackendUtils.MakeHttpClient();
-
-    /// <summary>The lease protocol this extension speaks. Workers older than this are refused.</summary>
-    public const int RequiredProtocol = 2;
-
     /// <summary>Log prefix.</summary>
     const string Tag = "[RunPodServerless]";
-
-    /// <summary>True once the endpoint turned out to run the version 1 worker image.</summary>
-    volatile bool Version1;
-
-    /// <summary>Guards <see cref="Version1Held"/>.</summary>
-    readonly object Version1Lock = new();
-
-    /// <summary>The one version 1 worker held (or being woken), if any.</summary>
-    CloudWorkerInfo Version1Held;
-
-    /// <summary>The wakeup in progress for <see cref="Version1Held"/>, if any; concurrent callers wait for it instead of failing.</summary>
-    Task Version1Waking;
-
-    /// <inheritdoc/>
-    /// <remarks>Version 1 keepalive jobs are not tied to a worker, so that image is limited to one worker.</remarks>
-    public int WorkerLimit() => Version1 ? 1 : int.MaxValue;
 
     /// <inheritdoc/>
     public string ProviderName => "RunPod Serverless";
@@ -61,25 +36,19 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     }
 
     /// <inheritdoc/>
-    /// <remarks>Submits a lease job and polls its stream for the worker. If cancelled while still queued the job is withdrawn; once IN_PROGRESS a worker is assigned and billing, so it is kept.
-    /// A version 1 refusal, as an output or a failed job, switches to the version 1 path.</remarks>
+    /// <remarks>Submits a lease job and polls its stream for the worker. If cancelled while still queued the job is withdrawn; once IN_PROGRESS a worker is assigned and billing, so it is kept.</remarks>
     public async Task<CloudWorkerInfo> AcquireWorkerAsync(LeaseRequest request, CancellationToken cancel)
     {
-        if (Version1)
-        {
-            return await AcquireVersion1WorkerAsync(request, cancel);
-        }
         JObject input = new()
         {
             ["action"] = "lease",
             ["idle_seconds"] = request.IdleSeconds,
             ["startup_grace_seconds"] = request.StartupGraceSeconds,
-            ["max_lease_seconds"] = await LeaseSecondsAsync(request.MaxLeaseSeconds, cancel)
+            ["max_lease_seconds"] = await LeaseSecondsAsync(cancel)
         };
         string jobId = await SubmitJobAsync(input, CancellationToken.None);
         Logs.Info($"{Tag} Lease job {jobId} submitted for endpoint {endpointId}.");
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec);
-        int pollMs = Math.Clamp(request.PollIntervalMs, 1000, 5000);
         string lastStatus = null;
         bool withdrawn = false;
         using CancellationTokenSource waitCancel = CancellationTokenSource.CreateLinkedTokenSource(cancel, Program.GlobalProgramCancel);
@@ -107,10 +76,6 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
                     lastStatus = status;
                 }
                 JObject first = FirstOutput(stream);
-                if (first is not null && IsVersion1Refusal(first))
-                {
-                    break;
-                }
                 if (first is not null)
                 {
                     return ToWorker(jobId, first);
@@ -118,12 +83,6 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
                 if (status is "COMPLETED" or "FAILED" or "CANCELLED" or "TIMED_OUT")
                 {
                     JObject ended = await GetJsonAsync($"https://api.runpod.ai/v2/{endpointId}/status/{jobId}", CancellationToken.None);
-                    string endedError = ended["error"]?.ToString() ?? "";
-                    Logs.Debug($"{Tag} Lease job {jobId} ended {status}: {(endedError.Length > 300 ? endedError[..300] : endedError)}");
-                    if (IsVersion1Refusal(EndedOutput(ended)) || IsVersion1JobError(ended["error"]?.ToString()))
-                    {
-                        break;
-                    }
                     throw DescribeEndedJob(jobId, status, ended);
                 }
                 if (cancel.IsCancellationRequested && status is "IN_QUEUE")
@@ -137,7 +96,7 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
                 }
                 try
                 {
-                    await Task.Delay(pollMs, cancel.IsCancellationRequested ? Program.GlobalProgramCancel : waitCancel.Token);
+                    await Task.Delay(ICloudProvider.PollIntervalMs, cancel.IsCancellationRequested ? Program.GlobalProgramCancel : waitCancel.Token);
                 }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested && !Program.GlobalProgramCancel.IsCancellationRequested)
                 {
@@ -149,7 +108,6 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             await CancelJobConfirmedAsync(jobId);
             throw;
         }
-        return await AcquireVersion1WorkerAsync(request, cancel);
     }
 
     /// <summary>The first streamed output, or null if none has arrived yet.</summary>
@@ -167,12 +125,13 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     {
         if (output["success"]?.Value<bool>() is not true)
         {
-            throw new SwarmReadableErrorException($"RunPod worker refused the lease: {output["error"] ?? output}");
+            string error = (output["error"] ?? output).ToString();
+            throw new SwarmReadableErrorException(IsUnknownAction(error) ? ImageTooOldMessage : $"RunPod worker refused the lease: {error}");
         }
         int protocol = output["protocol"]?.Value<int>() ?? 0;
         string publicUrl = output["public_url"]?.ToString();
         string token = output["token"]?.ToString();
-        if (protocol < RequiredProtocol || string.IsNullOrWhiteSpace(publicUrl) || string.IsNullOrWhiteSpace(token))
+        if (protocol < ICloudProvider.RequiredProtocol || string.IsNullOrWhiteSpace(publicUrl) || string.IsNullOrWhiteSpace(token))
         {
             throw new SwarmReadableErrorException(ImageTooOldMessage);
         }
@@ -182,239 +141,47 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             PublicUrl = publicUrl.TrimEnd('/'),
             Token = token,
             WorkerId = output["worker_id"]?.ToString(),
-            LeaseId = jobId,
-            Protocol = protocol
+            LeaseId = jobId
         };
     }
 
     /// <summary>A finished job's output object. Aggregated streaming jobs report an array of chunks; plain jobs one object.</summary>
-    internal static JObject EndedOutput(JObject job)
+    static JObject EndedOutput(JObject job)
     {
-        JToken output = job?["output"];
+        JToken output = job["output"];
         return output as JObject ?? (output as JArray)?.FirstOrDefault() as JObject;
     }
 
-    /// <summary>True for the version 1 worker's answer to an action it does not know, which lists its own actions.</summary>
-    internal static bool IsVersion1Refusal(JObject output)
+    /// <summary>True for the error of a worker that does not know the lease action, as images before version 2 do not.</summary>
+    static bool IsUnknownAction(string error)
     {
-        if (output is null || output["success"]?.Value<bool>() is not false || output["available_actions"] is not JArray actions)
-        {
-            return false;
-        }
-        string error = output["error"]?.ToString() ?? "";
-        return error.StartsWith("Unknown action", StringComparison.OrdinalIgnoreCase) && actions.Any(a => a.ToString() == "wakeup") && actions.Any(a => a.ToString() == "keepalive");
+        return error.Contains("Unknown action", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>True for a failed job's error from the version 1 worker refusing the lease. RunPod fails a job whose output has an
-    /// error and may keep only that text, so the action list is gone; version 1 words it "Unknown action: lease", while
-    /// version 2 says "Unknown action 'lease'".</summary>
-    internal static bool IsVersion1JobError(string error)
-    {
-        return error is not null && error.Contains("Unknown action: lease", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>True for the version 2 worker refusing a version 1 wakeup. RunPod's SDK keeps only the error text of a failed
-    /// generator job ("Unknown action 'wakeup'..."), dropping its error_id.</summary>
-    internal static bool IsVersion2WakeupRefusal(string error)
-    {
-        return error is not null && error.Contains("Unknown action 'wakeup'", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Told to the user when an endpoint moved from the version 1 to the version 2 image while in use.</summary>
-    const string Version2ChangedMessage = "The RunPod endpoint's worker image changed to version 2 while in use. Generate again to lease a worker from it.";
-
-    /// <summary>Told to the user when an endpoint runs an image that answers neither protocol.</summary>
+    /// <summary>Told to the user when an endpoint runs an image that cannot lease workers.</summary>
     const string ImageTooOldMessage = "The RunPod worker image is too old for this version of Cloud Backends. Point the endpoint at kalebbroo/swarmui-worker-runpod 2.0.0 or later.";
 
-    /// <summary>Builds a readable error for a lease job that ended before streaming a worker.</summary>
-    static Exception DescribeEndedJob(string jobId, string status, JObject job)
+    /// <summary>Builds a readable error for a lease job that ended before streaming a worker. RunPod reports the reason as the job's error, or leaves it in the job's output.</summary>
+    internal static Exception DescribeEndedJob(string jobId, string status, JObject job)
     {
-        string error = job["error"]?.ToString() ?? EndedOutput(job)?["error"]?.ToString();
-        if (error is not null && error.Contains("Unknown action", StringComparison.OrdinalIgnoreCase))
+        string error = job["error"]?.ToString();
+        if (string.IsNullOrWhiteSpace(error))
         {
+            error = EndedOutput(job)?["error"]?.ToString() ?? "";
+        }
+        if (IsUnknownAction(error))
+        {
+            Logs.Debug($"{Tag} Lease job {jobId} ended {status}: {error}");
             return new SwarmReadableErrorException(ImageTooOldMessage);
         }
-        return new SwarmReadableErrorException($"RunPod lease job {jobId} ended ({status}) before a worker was ready{(error is null ? "." : $": {error}")}");
-    }
-
-    /// <summary>Holds a version 1 worker as Cloud Backends 1.x did: a wakeup job returns the worker's address once its SwarmUI is up, then keepalive jobs keep it running. That image has no gateway, so there is no token.
-    /// A finished wakeup leaves the worker without a job and RunPod stops idle workers within seconds, so a keepalive is queued right away. If the endpoint has moved to the version 2 image, this goes back to leases.</summary>
-    async Task<CloudWorkerInfo> AcquireVersion1WorkerAsync(LeaseRequest request, CancellationToken cancel)
-    {
-        if (!Version1)
-        {
-            Version1 = true;
-            Logs.Warning($"{Tag} Endpoint {endpointId} runs the version 1 worker image. Using it in single-worker compatibility mode; point the endpoint at kalebbroo/swarmui-worker-runpod to scale out and get per-lease access tokens.");
-        }
-        CloudWorkerInfo worker = new() { Protocol = 1, KeepaliveSeconds = Math.Max(60, request.IdleSeconds) };
-        TaskCompletionSource waking = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task otherWakeup = null;
-        lock (Version1Lock)
-        {
-            if (Version1Waking is not null && !Version1Waking.IsCompleted)
-            {
-                otherWakeup = Version1Waking;
-            }
-            else if (Version1Held is not null && DateTime.UtcNow < Version1Held.KeepaliveExpiry)
-            {
-                throw new WorkerLimitReachedException("This RunPod endpoint runs the version 1 worker image, which supports one worker at a time, and that worker is already in use.");
-            }
-            else
-            {
-                Version1Held = worker;
-                Version1Waking = waking.Task;
-            }
-        }
-        if (otherWakeup is not null)
-        {
-            await otherWakeup;
-            throw new WorkerLimitReachedException("This RunPod endpoint runs the version 1 worker image, which supports one worker at a time; the request waits for the worker being woken.");
-        }
-        try
-        {
-            worker.LeaseId = await SubmitJobAsync(new JObject { ["action"] = "wakeup" }, CancellationToken.None);
-            Logs.Info($"{Tag} Wakeup job {worker.LeaseId} submitted for endpoint {endpointId} (version 1 worker).");
-            JObject output = await WaitForWakeupAsync(worker.LeaseId, request, cancel);
-            if (output["error_id"]?.ToString() == "unknown_action" || IsVersion2WakeupRefusal(output["error"]?.ToString()))
-            {
-                Version1 = false;
-                throw new SwarmReadableErrorException(Version2ChangedMessage);
-            }
-            if (output["success"]?.Value<bool>() is not true)
-            {
-                throw new SwarmReadableErrorException($"The RunPod worker's wakeup failed: {output["error"] ?? output}");
-            }
-            string publicUrl = output["public_url"]?.ToString();
-            if (string.IsNullOrWhiteSpace(publicUrl))
-            {
-                throw new SwarmReadableErrorException($"The RunPod worker's wakeup did not return its address. Output: {output}");
-            }
-            worker.PublicUrl = publicUrl.TrimEnd('/');
-            worker.WorkerId = output["worker_id"]?.ToString();
-            worker.SessionId = output["session_id"]?.ToString();
-            bool alive = await SubmitKeepaliveAsync(worker, CancellationToken.None);
-            worker.KeepaliveExpiry = DateTime.UtcNow.AddSeconds(alive ? worker.KeepaliveSeconds : 60);
-            Logs.Info($"{Tag} Version 1 worker {worker.WorkerId} ready at {worker.PublicUrl}.");
-            return worker;
-        }
-        catch (Exception)
-        {
-            await CancelJobAsync(worker.LeaseId);
-            await ReleaseVersion1Async(worker);
-            throw;
-        }
-        finally
-        {
-            waking.TrySetResult();
-        }
-    }
-
-    /// <summary>Waits for a wakeup job to finish, withdrawing it if cancelled while still queued.</summary>
-    async Task<JObject> WaitForWakeupAsync(string jobId, LeaseRequest request, CancellationToken cancel)
-    {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec);
-        int pollMs = Math.Clamp(request.PollIntervalMs, 1000, 5000);
-        using CancellationTokenSource waitCancel = CancellationTokenSource.CreateLinkedTokenSource(cancel, Program.GlobalProgramCancel);
-        while (true)
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new SwarmReadableErrorException($"No RunPod worker answered the wakeup within {request.StartupTimeoutSec}s. Check the endpoint's max workers, GPU availability, and worker logs.");
-            }
-            JObject job;
-            try
-            {
-                job = await GetJsonAsync($"https://api.runpod.ai/v2/{endpointId}/status/{jobId}", cancel.IsCancellationRequested ? CancellationToken.None : cancel);
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested && !Program.GlobalProgramCancel.IsCancellationRequested)
-            {
-                continue;
-            }
-            string status = job["status"]?.ToString() ?? "UNKNOWN";
-            if (status == "COMPLETED")
-            {
-                return EndedOutput(job) ?? throw new SwarmReadableErrorException($"RunPod wakeup job {jobId} completed without output.");
-            }
-            if (status is "FAILED" or "CANCELLED" or "TIMED_OUT")
-            {
-                if (IsVersion2WakeupRefusal(job["error"]?.ToString() ?? EndedOutput(job)?["error"]?.ToString()))
-                {
-                    Version1 = false;
-                    throw new SwarmReadableErrorException(Version2ChangedMessage);
-                }
-                throw DescribeEndedJob(jobId, status, job);
-            }
-            if (cancel.IsCancellationRequested && status == "IN_QUEUE" && await CancelJobAsync(jobId))
-            {
-                cancel.ThrowIfCancellationRequested();
-            }
-            try
-            {
-                await Task.Delay(pollMs, cancel.IsCancellationRequested ? Program.GlobalProgramCancel : waitCancel.Token);
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested && !Program.GlobalProgramCancel.IsCancellationRequested)
-            {
-            }
-        }
-    }
-
-    /// <summary>Submits one keepalive job for a version 1 worker. Returns false, logging why, if it could not.</summary>
-    async Task<bool> SubmitKeepaliveAsync(CloudWorkerInfo worker, CancellationToken cancel)
-    {
-        try
-        {
-            string jobId = await SubmitJobAsync(new JObject { ["action"] = "keepalive", ["duration"] = worker.KeepaliveSeconds, ["interval"] = 30 }, cancel);
-            worker.KeepaliveJobs[jobId] = 0;
-            Logs.Debug($"{Tag} Keepalive job {jobId} submitted for worker {worker.WorkerId} ({worker.KeepaliveSeconds}s).");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Logs.Warning($"{Tag} Could not submit a keepalive job for worker {worker.WorkerId}; it may stop early: {ex.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>True once a version 1 worker's queued keepalives are less than half a window from running out.</summary>
-    internal static bool KeepaliveDue(DateTime expiry, int keepaliveSeconds, DateTime now)
-    {
-        return (expiry - now).TotalSeconds < keepaliveSeconds / 2.0;
-    }
-
-    /// <summary>A version 1 worker's expiry after one more keepalive. Queued keepalives run one after another, so each adds a full window.</summary>
-    internal static DateTime ExtendKeepalive(DateTime expiry, int keepaliveSeconds, DateTime now)
-    {
-        return (expiry > now ? expiry : now).AddSeconds(keepaliveSeconds);
-    }
-
-    /// <summary>Cancels a version 1 worker's keepalives, which stops it, and frees its one-worker place. A keepalive whose cancel is not confirmed stays tracked, since it may still be keeping the worker (and its bill) alive.</summary>
-    async Task ReleaseVersion1Async(CloudWorkerInfo worker)
-    {
-        foreach (string jobId in worker.KeepaliveJobs.Keys.ToArray())
-        {
-            if (await CancelJobConfirmedAsync(jobId))
-            {
-                worker.KeepaliveJobs.TryRemove(jobId, out _);
-            }
-        }
-        lock (Version1Lock)
-        {
-            if (ReferenceEquals(Version1Held, worker) && worker.KeepaliveJobs.IsEmpty)
-            {
-                Version1Held = null;
-            }
-        }
+        return new SwarmReadableErrorException($"RunPod lease job {jobId} ended ({status}) before a worker was ready{(error.Length == 0 ? "." : $": {error}")}");
     }
 
     /// <inheritdoc/>
-    /// <remarks>A version 1 worker is trusted until its queued keepalives run out. A revoked key, or a deleted endpoint or job, will never answer again, so the lease is dropped and its slot stops counting toward Max Workers.
+    /// <remarks>A revoked key, or a deleted endpoint or job, will never answer again, so the lease is dropped and its slot stops counting toward Max Workers.
     /// Any other failure is transient and counts as still active.</remarks>
     public async Task<bool> IsLeaseActiveAsync(CloudWorkerInfo worker, CancellationToken cancel)
     {
-        if (worker.Protocol == 1)
-        {
-            return DateTime.UtcNow < worker.KeepaliveExpiry;
-        }
         try
         {
             JObject job = await GetJsonAsync($"https://api.runpod.ai/v2/{endpointId}/status/{worker.LeaseId}", cancel);
@@ -433,38 +200,18 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     }
 
     /// <inheritdoc/>
-    /// <remarks>The worker ends its own lease when idle, so there is nothing to renew. A version 1 worker gets one more keepalive
-    /// when less than half a window is left. Never by cancelling the running one: RunPod stops the worker running a cancelled job.</remarks>
-    public async Task RenewLeaseAsync(CloudWorkerInfo worker, CancellationToken cancel)
-    {
-        if (worker.Protocol != 1)
-        {
-            return;
-        }
-        await worker.RenewLock.WaitAsync(cancel);
-        try
-        {
-            if (KeepaliveDue(worker.KeepaliveExpiry, worker.KeepaliveSeconds, DateTime.UtcNow) && await SubmitKeepaliveAsync(worker, cancel))
-            {
-                worker.KeepaliveExpiry = ExtendKeepalive(worker.KeepaliveExpiry, worker.KeepaliveSeconds, DateTime.UtcNow);
-            }
-        }
-        finally
-        {
-            worker.RenewLock.Release();
-        }
-    }
+    /// <remarks>The worker ends its own lease when idle, so there is nothing to renew.</remarks>
+    public Task RenewLeaseAsync(CloudWorkerInfo worker, CancellationToken cancel) => Task.CompletedTask;
 
     /// <inheritdoc/>
     /// <remarks>Cancelling a running RunPod job stops the worker running it, which is exactly what releasing means here.</remarks>
     public Task ReleaseLeaseAsync(CloudWorkerInfo worker)
     {
-        if (worker.Protocol == 1)
-        {
-            return ReleaseVersion1Async(worker);
-        }
         return CancelJobAsync(worker.LeaseId);
     }
+
+    /// <summary>Longest a single lease may last, in seconds, shortened to fit the endpoint's execution timeout.</summary>
+    public const int MaxLeaseSeconds = 3600;
 
     /// <summary>Seconds a lease stops short of the endpoint's execution timeout, so RunPod never kills a lease job mid-generation.</summary>
     public const int LeaseTimeoutMargin = 300;
@@ -475,8 +222,8 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     /// <summary>When <see cref="ExecutionTimeoutSec"/> was read; it is re-read after a while in case the endpoint was edited.</summary>
     DateTime ExecutionTimeoutReadAt;
 
-    /// <summary>How long a new lease may last: <paramref name="cap"/>, shortened to fit the endpoint's execution timeout. If the timeout cannot be read the cap is used, and validation reports a timeout that is too short.</summary>
-    async Task<int> LeaseSecondsAsync(int cap, CancellationToken cancel)
+    /// <summary>How long a new lease may last: <see cref="MaxLeaseSeconds"/>, shortened to fit the endpoint's execution timeout. If the timeout cannot be read the full length is used, and validation reports a timeout that is too short.</summary>
+    async Task<int> LeaseSecondsAsync(CancellationToken cancel)
     {
         if (ExecutionTimeoutSec < 0 || DateTime.UtcNow - ExecutionTimeoutReadAt > TimeSpan.FromMinutes(10))
         {
@@ -488,17 +235,16 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                    Logs.Debug($"{Tag} Could not read endpoint {endpointId}'s execution timeout: {ex.Message}");
-                return ExecutionTimeoutSec < 0 ? cap : LeaseSecondsFor(ExecutionTimeoutSec, cap);
+                Logs.Debug($"{Tag} Could not read endpoint {endpointId}'s execution timeout: {ex.Message}");
             }
         }
-        return LeaseSecondsFor(ExecutionTimeoutSec, cap);
+        return LeaseSecondsFor(ExecutionTimeoutSec);
     }
 
-    /// <summary>A lease length that ends <see cref="LeaseTimeoutMargin"/> before an execution timeout of <paramref name="timeoutSec"/> (0 = none), at most <paramref name="cap"/> and at least 60 seconds.</summary>
-    internal static int LeaseSecondsFor(int timeoutSec, int cap)
+    /// <summary>A lease length that ends <see cref="LeaseTimeoutMargin"/> before an execution timeout of <paramref name="timeoutSec"/> (0 = none), at most <see cref="MaxLeaseSeconds"/> and at least 60 seconds.</summary>
+    internal static int LeaseSecondsFor(int timeoutSec)
     {
-        return timeoutSec <= 0 ? cap : Math.Clamp(timeoutSec - LeaseTimeoutMargin, 60, cap);
+        return timeoutSec <= 0 ? MaxLeaseSeconds : Math.Clamp(timeoutSec - LeaseTimeoutMargin, 60, MaxLeaseSeconds);
     }
 
     /// <inheritdoc/>
@@ -527,10 +273,6 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     /// <inheritdoc/>
     public async Task ValidateAsync(CancellationToken cancel = default)
     {
-        if (string.IsNullOrWhiteSpace(endpointId))
-        {
-            throw new SwarmReadableErrorException("No RunPod serverless endpoint ID is set. Set 'EndpointId' in the backend settings.");
-        }
         JObject health = await GetJsonAsync($"https://api.runpod.ai/v2/{endpointId}/health", cancel);
         Logs.Debug($"{Tag} Endpoint {endpointId} health: workers={health["workers"]?.ToString(Newtonsoft.Json.Formatting.None)}, jobs={health["jobs"]?.ToString(Newtonsoft.Json.Formatting.None)}");
     }
@@ -547,41 +289,28 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
         Logs.Debug($"{Tag} Endpoint {endpointId}: image '{image}', ports [{string.Join(", ", ports)}].");
         if (image.Length > 0 && !ports.Any(p => p.Equals($"{WorkerPort}/http", StringComparison.OrdinalIgnoreCase)))
         {
-            findings.Add(Finding("error", $"The endpoint does not expose port {WorkerPort} as HTTP, so RunPod's proxy cannot reach the worker's SwarmUI and workers never become usable. Edit the endpoint and add {WorkerPort} under Container configuration, Expose HTTP ports."));
+            findings.Add(ICloudProvider.Finding("error", $"The endpoint does not expose port {WorkerPort} as HTTP, so RunPod's proxy cannot reach the worker's SwarmUI and workers never become usable. Edit the endpoint and add {WorkerPort} under Container configuration, Expose HTTP ports."));
         }
-        bool version1Image = image.Contains("swarmui-runpod", StringComparison.OrdinalIgnoreCase);
         int timeoutSec = (int)(executionTimeoutMs / 1000);
-        if (version1Image)
+        if (timeoutSec > 0 && timeoutSec - LeaseTimeoutMargin < 600)
         {
-            int keepalive = Math.Max(60, request.IdleSeconds);
-            if (timeoutSec > 0 && timeoutSec <= keepalive)
-            {
-                findings.Add(Finding("error", $"The endpoint's execution timeout ({timeoutSec}s) must be longer than a keepalive job ({keepalive}s, from Idle Seconds), or RunPod will stop workers mid-job. Raise it on the endpoint to at least {keepalive + LeaseTimeoutMargin}s."));
-            }
-        }
-        else if (timeoutSec > 0 && timeoutSec - LeaseTimeoutMargin < 600)
-        {
-            findings.Add(Finding(timeoutSec - LeaseTimeoutMargin < 60 ? "error" : "warning", $"The endpoint's execution timeout is only {timeoutSec}s, so each worker lease lasts at most {LeaseSecondsFor(timeoutSec, request.MaxLeaseSeconds)}s. Raise it on the endpoint to {request.MaxLeaseSeconds + LeaseTimeoutMargin}s."));
+            findings.Add(ICloudProvider.Finding(timeoutSec - LeaseTimeoutMargin < 60 ? "error" : "warning", $"The endpoint's execution timeout is only {timeoutSec}s, so each worker lease lasts at most {LeaseSecondsFor(timeoutSec)}s. Raise it on the endpoint to {MaxLeaseSeconds + LeaseTimeoutMargin}s."));
         }
         if (workersMax > 0 && workersMax < maxWorkers)
         {
-            findings.Add(Finding("warning", $"Max Workers is {maxWorkers}, but the endpoint allows only {workersMax}. Scaling will stop at {workersMax}."));
+            findings.Add(ICloudProvider.Finding("warning", $"Max Workers is {maxWorkers}, but the endpoint allows only {workersMax}. Scaling will stop at {workersMax}."));
         }
         if (CloudBackendTypes.NeedsCuda13(image) && AllowsCudaBelow(endpoint["gpu"]?["allowedCudaVersions"], endpoint["gpu"]?["minCudaVersion"]?.ToString(), 13.0))
         {
-            findings.Add(Finding("error", "The endpoint runs the HartsyInference image but allows hosts older than CUDA 13.0. Its GPU kernels need a CUDA 13 driver, so workers on older hosts cannot start their backend. Edit the endpoint and set the minimum CUDA version to 13.0."));
+            findings.Add(ICloudProvider.Finding("error", "The endpoint runs the HartsyInference image but allows hosts older than CUDA 13.0. Its GPU kernels need a CUDA 13 driver, so workers on older hosts cannot start their backend. Edit the endpoint and set the minimum CUDA version to 13.0."));
         }
-        if (version1Image)
+        if (image.Length > 0 && !image.Contains("swarmui-worker-runpod", StringComparison.OrdinalIgnoreCase))
         {
-            findings.Add(Finding("warning", $"The endpoint runs the version 1 worker image '{image}'. It works in single-worker compatibility mode (Max Workers is held to 1, and the worker has no access token). Point the endpoint at kalebbroo/swarmui-worker-runpod to scale out and secure it."));
+            findings.Add(ICloudProvider.Finding("warning", $"The endpoint runs '{image}', not the Hartsy RunPod worker (kalebbroo/swarmui-worker-runpod). Other images will not answer lease requests."));
         }
-        else if (image.Length > 0 && !image.Contains("swarmui-worker-runpod", StringComparison.OrdinalIgnoreCase))
+        if (image.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) || (image.Length > 0 && !image.Contains(':')))
         {
-            findings.Add(Finding("warning", $"The endpoint runs '{image}', not the Hartsy RunPod worker (kalebbroo/swarmui-worker-runpod). Other images will not answer lease requests."));
-        }
-        if (!version1Image && (image.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) || (image.Length > 0 && !image.Contains(':'))))
-        {
-            findings.Add(Finding("warning", $"The endpoint's image '{image}' is not pinned to a version. Pin a release tag so workers do not change underneath you."));
+            findings.Add(ICloudProvider.Finding("warning", $"The endpoint's image '{image}' is not pinned to a version. Pin a release tag so workers do not change underneath you."));
         }
         return findings;
     }
@@ -613,30 +342,24 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
         return [.. raw.Select(p => p.Trim()).Where(p => p.Length > 0)];
     }
 
-    /// <summary>Builds one validation finding.</summary>
-    static JObject Finding(string level, string message)
-    {
-        return new JObject { ["level"] = level, ["message"] = message };
-    }
-
     /// <summary>Submits an async job and returns its ID.</summary>
     async Task<string> SubmitJobAsync(JObject input, CancellationToken cancel)
     {
         JObject payload = new() { ["input"] = input };
-        using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/run", payload), Tag, cancel);
+        using HttpResponseMessage response = await HttpRetry.SendAsync(CloudApiClient.Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/run", payload), Tag, cancel);
         JObject result = await ReadJsonAsync(response, "/run", cancel);
-        return result["id"]?.ToString() ?? throw new SwarmReadableErrorException($"RunPod did not return a job ID for the lease request.");
+        return result["id"]?.ToString() ?? throw new SwarmReadableErrorException("RunPod did not return a job ID for the lease request.");
     }
 
     /// <summary>GETs a RunPod API URL as JSON, with readable errors.</summary>
     async Task<JObject> GetJsonAsync(string url, CancellationToken cancel)
     {
-        using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () => Request(HttpMethod.Get, url, null), Tag, cancel);
+        using HttpResponseMessage response = await HttpRetry.SendAsync(CloudApiClient.Http, () => Request(HttpMethod.Get, url, null), Tag, cancel);
         return await ReadJsonAsync(response, new Uri(url).AbsolutePath, cancel);
     }
 
     /// <summary>Cancels a job, retrying a few times until RunPod accepts, and gives up after one attempt when shutting down so releasing never throws.
-    /// Returns false if it never did: the job may then still hold (or later get) a worker, which a lease ends itself after its startup grace and a keepalive after its window.</summary>
+    /// Returns false if it never did: the job may then still hold (or later get) a worker, which the lease ends itself after its startup grace.</summary>
     async Task<bool> CancelJobConfirmedAsync(string jobId)
     {
         for (int attempt = 0; attempt < 4; attempt++)
@@ -666,15 +389,11 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     }
 
     /// <summary>Cancels a job. Best-effort: never throws. Returns true only if RunPod accepted the cancel.</summary>
-    public async Task<bool> CancelJobAsync(string jobId)
+    async Task<bool> CancelJobAsync(string jobId)
     {
-        if (string.IsNullOrEmpty(jobId))
-        {
-            return false;
-        }
         try
         {
-            using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/cancel/{jobId}", null), Tag, CancellationToken.None);
+            using HttpResponseMessage response = await HttpRetry.SendAsync(CloudApiClient.Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/cancel/{jobId}", null), Tag, CancellationToken.None);
             Logs.Debug($"{Tag} Cancel of job {jobId} answered {(int)response.StatusCode}.");
             return response.IsSuccessStatusCode;
         }
@@ -713,6 +432,10 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
         if (response.StatusCode is HttpStatusCode.TooManyRequests)
         {
             throw new RunPodApiException(status, "RunPod is rate limiting this account. Wait a minute and try again.");
+        }
+        if (response.StatusCode is HttpStatusCode.Conflict && text.Contains("ENDPOINT_PAUSED"))
+        {
+            throw new RunPodApiException(status, $"RunPod endpoint '{endpointId}' is paused (its Max Workers is 0). Edit the endpoint on RunPod's Serverless page and set Max Workers to at least this card's Max Workers.");
         }
         if (!response.IsSuccessStatusCode)
         {

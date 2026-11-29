@@ -19,17 +19,13 @@ class CloudBackendsHelper {
         this.optionsPending = {};
         /** True once account options have been requested at least once. */
         this.optionsRequested = false;
-        /** Reentrancy guard so our own enhancement writes don't recurse through the MutationObserver. */
-        this.enhancing = false;
         /** Presentation details per provider prefix - everything else about a provider comes from the server. */
         this.presentation = {
             'RunPodPods_': {
-                article: 'a', noItemMessage: 'not created yet. Press Start Pod to create one.', hasAllowedActions: true,
-                pickerField: 'RunPodPods_GpuTypeId', priceSource: 'runpod', priceListKey: 'gpus', idField: 'id', priceField: 'price_per_hr', nameField: 'name'
+                article: 'a', hasAllowedActions: true, pickerField: 'RunPodPods_GpuTypeId', priceSource: 'runpod', idField: 'id', priceField: 'price_per_hr'
             },
             'VastAIInstance_': {
-                article: 'an', noItemMessage: 'not created yet. Press Start Instance to create one.', hasAllowedActions: false,
-                pickerField: 'VastAIInstance_GpuName', priceSource: 'vast', priceListKey: 'gpus', idField: 'name', priceField: 'min_price', nameField: 'name'
+                article: 'an', hasAllowedActions: false, pickerField: 'VastAIInstance_GpuName', priceSource: 'vast', idField: 'name', priceField: 'min_price'
             }
         };
         /** Plain labels for settings, by name without the provider prefix. The saved field names don't change. */
@@ -61,7 +57,7 @@ class CloudBackendsHelper {
             backendsRevisedCallbacks.push(() => this.enhanceAllCards());
             let list = document.getElementById('backends_list');
             if (list) {
-                new MutationObserver(() => this.onListMutated()).observe(list, { childList: true, subtree: true });
+                new MutationObserver(() => this.enhanceAllCards()).observe(list, { childList: true, subtree: true });
             }
             let tabButton = document.getElementById('serverbackendstabbutton');
             document.addEventListener('change', e => {
@@ -114,20 +110,6 @@ class CloudBackendsHelper {
         return this.accountOptions[`runpod:${cloudType}`];
     }
 
-    /** Re-runs enhancement after core changes the backends list, guarding against our own writes. */
-    onListMutated() {
-        if (this.enhancing) {
-            return;
-        }
-        this.enhancing = true;
-        try {
-            this.enhanceAllCards();
-        }
-        finally {
-            this.enhancing = false;
-        }
-    }
-
     /** Fetches one provider's account options, then repaints any visible cloud_backends cards. */
     refreshOptions(source, call, params) {
         if (this.optionsPending[source]) {
@@ -158,7 +140,6 @@ class CloudBackendsHelper {
                 continue;
             }
             if (!this.optionsRequested && cardBody.offsetParent != null) {
-                this.optionsRequested = true;
                 this.refreshAllOptions();
             }
             if (!cardBody.classList.contains('cloudbackends-organized')) {
@@ -316,7 +297,7 @@ class CloudBackendsHelper {
     applyDropdowns(cardBody, backendId) {
         let choices = this.buildChoices(backendId);
         for (let [field, choice] of Object.entries(choices)) {
-            if (!choice || choice.values.filter(v => v != '').length == 0) {
+            if (choice.values.filter(v => v != '').length == 0) {
                 continue;
             }
             let element = cardBody.querySelector(`#setting_${backendId}_${field}`);
@@ -434,52 +415,47 @@ class CloudBackendsHelper {
             title.innerText = provider.label;
             header.appendChild(caret);
             header.appendChild(title);
-            if (provider.guide_url) {
-                let guide = document.createElement('a');
-                guide.className = 'cloudbackends-guide-link';
-                guide.href = provider.guide_url;
-                guide.target = '_blank';
-                guide.rel = 'noopener noreferrer';
-                guide.innerText = 'Setup guide';
-                guide.title = `Step-by-step ${provider.label} setup, from a new account to generating`;
-                guide.addEventListener('click', e => e.stopPropagation());
-                header.appendChild(guide);
-            }
+            let guide = document.createElement('a');
+            guide.className = 'cloudbackends-guide-link';
+            guide.href = provider.guide_url;
+            guide.target = '_blank';
+            guide.rel = 'noopener noreferrer';
+            guide.innerText = 'Setup guide';
+            guide.title = `Step-by-step ${provider.label} setup, from a new account to generating`;
+            guide.addEventListener('click', e => e.stopPropagation());
+            header.appendChild(guide);
             let body = createDiv(null, 'cloudbackends-provider-body');
             body.style.display = 'none';
-            if (toggleDiv) {
-                let toggleInput = toggleDiv.querySelector('[data-name]');
-                let headerToggle = toggleInput.cloneNode(true);
-                headerToggle.removeAttribute('id');
-                headerToggle.removeAttribute('data-name');
-                headerToggle.checked = toggleInput.checked;
-                new MutationObserver(() => { headerToggle.disabled = toggleInput.disabled; }).observe(toggleInput, { attributes: true, attributeFilter: ['disabled'] });
-                headerToggle.addEventListener('click', e => e.stopPropagation());
-                headerToggle.addEventListener('change', () => { toggleInput.checked = headerToggle.checked; });
-                toggleInput.addEventListener('change', () => { headerToggle.checked = toggleInput.checked; });
-                header.appendChild(headerToggle);
-                toggleDiv.style.display = 'none';
-            }
-            let actions = createDiv(null, `cloudbackends-provider-actions cloudbackends-actions-${provider.prefix.slice(0, -1).toLowerCase()}`);
-            let instanceControls = provider.is_instance ? this.setupInstanceActions(actions, backendId, provider) : this.setupServerlessActions(actions, backendId, provider);
+            let toggleInput = toggleDiv.querySelector('[data-name]');
+            let headerToggle = toggleInput.cloneNode(true);
+            headerToggle.removeAttribute('id');
+            headerToggle.removeAttribute('data-name');
+            headerToggle.checked = toggleInput.checked;
+            new MutationObserver(() => { headerToggle.disabled = toggleInput.disabled; }).observe(toggleInput, { attributes: true, attributeFilter: ['disabled'] });
+            headerToggle.addEventListener('click', e => e.stopPropagation());
+            headerToggle.addEventListener('change', () => { toggleInput.checked = headerToggle.checked; });
+            toggleInput.addEventListener('change', () => { headerToggle.checked = toggleInput.checked; });
+            header.appendChild(headerToggle);
+            toggleDiv.style.display = 'none';
+            let actions = createDiv(null, 'cloudbackends-provider-actions');
+            let controls = provider.is_instance ? this.setupInstanceActions(actions, backendId, provider) : this.setupServerlessActions(actions, backendId, provider);
             let statusLoadedOnce = false;
             header.addEventListener('click', () => {
                 let opening = body.style.display == 'none';
                 body.style.display = opening ? 'block' : 'none';
                 caret.innerText = opening ? '▼' : '▶';
-                if (opening && instanceControls && !statusLoadedOnce) {
+                if (opening && !statusLoadedOnce) {
                     statusLoadedOnce = true;
-                    instanceControls.refresh();
+                    controls.refresh();
                 }
             });
             section.appendChild(header);
             section.appendChild(body);
             matches[0].before(section);
-            let advancedFields = provider.advanced_fields || [];
             let advanced = createDiv(null, 'cloudbackends-advanced');
             let advancedHeader = createDiv(null, 'cloudbackends-advanced-header');
             advancedHeader.innerText = '▶ Advanced';
-            let advancedBody = createDiv(null, 'cloudbackends-advanced-body');
+            let advancedBody = createDiv(null);
             advancedBody.style.display = 'none';
             advancedHeader.addEventListener('click', () => {
                 let opening = advancedBody.style.display == 'none';
@@ -498,7 +474,7 @@ class CloudBackendsHelper {
                 if (name.endsWith('_ImageName') || name.endsWith('_Image')) {
                     this.addSuggestions(div, provider.images);
                 }
-                (advancedFields.includes(name) ? advancedBody : body).appendChild(div);
+                (provider.advanced_fields.includes(name) ? advancedBody : body).appendChild(div);
             }
             if (advancedBody.children.length > 0) {
                 body.appendChild(advanced);
@@ -527,15 +503,15 @@ class CloudBackendsHelper {
 
     /** The price line of the Start confirmation, from the selected GPU against the fetched catalog, or a generic billing warning if none is chosen or the catalog has not loaded. */
     estimatePriceLine(backendId, provider, pres) {
-        let itemLabel = provider.item_label || 'Instance';
-        let pickedValue = pres ? document.getElementById(`setting_${backendId}_${pres.pickerField}`)?.value : null;
-        let catalog = pres ? this.optionsFor(pres.priceSource, backendId)?.[pres.priceListKey] : null;
+        let itemLabel = provider.item_label;
+        let pickedValue = document.getElementById(`setting_${backendId}_${pres.pickerField}`)?.value;
+        let catalog = this.optionsFor(pres.priceSource, backendId)?.gpus;
         let match = pickedValue && catalog ? catalog.find(entry => entry[pres.idField] == pickedValue) : null;
-        let price = match ? match[pres.priceField] : null;
-        if (match && price) {
-            return `This will start ${pres.article} ${itemLabel} on ${match[pres.nameField] || pickedValue} at roughly $${(+price).toFixed(2)}/hr.`;
+        let price = match?.[pres.priceField];
+        if (price) {
+            return `This will start ${pres.article} ${itemLabel} on ${match.name || pickedValue} at roughly $${(+price).toFixed(2)}/hr.`;
         }
-        return `This will start (or create) ${pres?.article || 'an'} ${itemLabel}, which bills continuously while running.`;
+        return `This will start (or create) ${pres.article} ${itemLabel}, which bills continuously while running.`;
     }
 
     /**
@@ -545,12 +521,12 @@ class CloudBackendsHelper {
      */
     setupInstanceActions(actionsDiv, backendId, provider) {
         let pres = this.presentation[provider.prefix];
-        let itemLabel = provider.item_label || 'Instance';
+        let itemLabel = provider.item_label;
         let startButton = document.createElement('button');
-        startButton.className = 'basic-button cloudbackends-pod-start';
+        startButton.className = 'basic-button';
         startButton.innerText = `Start ${itemLabel}`;
         let stopButton = document.createElement('button');
-        stopButton.className = 'basic-button cloudbackends-pod-stop';
+        stopButton.className = 'basic-button';
         stopButton.innerText = `Stop ${itemLabel}`;
         let statusLine = createDiv(null, 'cloudbackends-pod-status');
         statusLine.innerText = 'Status: unknown (expand to load)';
@@ -567,8 +543,7 @@ class CloudBackendsHelper {
         let refresh = (forceRefresh = false) => {
             genericRequest(provider.status_call, { 'backend_id': `${backendId}`, 'force_refresh': forceRefresh }, data => {
                 if (!data.has_instance) {
-                    setBusy(false, `Status: ${data.message || pres?.noItemMessage || 'none yet, Start creates one.'}`);
-                    startButton.disabled = false;
+                    setBusy(false, `Status: ${data.message}`);
                     stopButton.disabled = true;
                     return;
                 }
@@ -583,14 +558,13 @@ class CloudBackendsHelper {
                     bits.push(`uptime ${this.formatDuration(data.uptime_seconds)}`);
                 }
                 statusLine.innerText = bits.join(' · ');
-                if (pres?.hasAllowedActions) {
+                if (pres.hasAllowedActions) {
                     let allowed = data.allowed_actions || [];
                     startButton.disabled = !allowed.includes('start');
                     stopButton.disabled = !allowed.includes('stop');
                 }
                 else {
-                    startButton.disabled = false;
-                    stopButton.disabled = false;
+                    setBusy(false);
                 }
             }, 0, e => setBusy(false, `Status: ${e}`));
         };
@@ -631,15 +605,15 @@ class CloudBackendsHelper {
     /** Builds the controls for a serverless section: the live list of leased workers (each with a Stop button), Discover models, and Validate. Returns { refresh() }, called on first expand so a collapsed section never calls the provider. */
     setupServerlessActions(actionsDiv, backendId, provider) {
         let discoverButton = document.createElement('button');
-        discoverButton.className = 'basic-button cloudbackends-discover';
+        discoverButton.className = 'basic-button';
         discoverButton.innerText = 'Discover models';
         discoverButton.title = 'Starts a worker (billed) and learns which models it has. Needed once per endpoint if you have none of its models locally.';
         let validateButton = document.createElement('button');
-        validateButton.className = 'basic-button cloudbackends-validate';
+        validateButton.className = 'basic-button';
         validateButton.innerText = 'Validate';
         validateButton.title = 'Checks the endpoint\'s settings on the provider against this card. Costs nothing.';
         let refreshButton = document.createElement('button');
-        refreshButton.className = 'basic-button cloudbackends-refresh';
+        refreshButton.className = 'basic-button';
         refreshButton.innerText = 'Refresh';
         let statusLine = createDiv(null, 'cloudbackends-pod-status');
         statusLine.innerText = 'Workers: expand to load';
@@ -700,7 +674,7 @@ class CloudBackendsHelper {
                 let label = document.createElement('span');
                 label.innerText = `${worker.worker_id || worker.lease_id} · ${worker.in_use ? 'generating' : 'idle'} · up ${this.formatDuration(worker.age_seconds)}`;
                 let stop = document.createElement('button');
-                stop.className = 'basic-button cloudbackends-worker-stop';
+                stop.className = 'basic-button';
                 stop.innerText = 'Stop';
                 stop.addEventListener('click', () => {
                     if (!confirm(`Release worker ${worker.worker_id} now? Anything it is generating fails.`)) {
@@ -724,9 +698,6 @@ class CloudBackendsHelper {
 
     /** Shows a notice on the card if the user has pods or instances this extension created that nothing has attached. */
     setupOrphanNotice(cardBody) {
-        if (cardBody.querySelector('.cloudbackends-orphans')) {
-            return;
-        }
         let notice = createDiv(null, 'cloudbackends-orphans');
         notice.style.display = 'none';
         cardBody.prepend(notice);
@@ -746,7 +717,7 @@ class CloudBackendsHelper {
                     let label = document.createElement('span');
                     label.innerText = `${orphan.provider}: ${orphan.name} (${orphan.id})${orphan.cost_per_hr ? ` · $${(+orphan.cost_per_hr).toFixed(2)}/hr` : ''}`;
                     let stop = document.createElement('button');
-                    stop.className = 'basic-button cloudbackends-worker-stop';
+                    stop.className = 'basic-button';
                     stop.innerText = 'Stop';
                     stop.addEventListener('click', () => {
                         stop.disabled = true;

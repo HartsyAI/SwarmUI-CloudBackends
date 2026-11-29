@@ -4,7 +4,6 @@ using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Backends;
 using SwarmUI.Core;
-using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
@@ -62,9 +61,6 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         public bool KeepRunningOnShutdown = false;
     }
 
-    /// <summary>How often to poll the provider while an instance starts, in milliseconds.</summary>
-    const int PollIntervalMs = 5000;
-
     /// <summary>Returns the subclass's settings cast to <see cref="InstanceSettings"/>.</summary>
     public abstract InstanceSettings InstanceConfig { get; }
 
@@ -78,9 +74,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
     public abstract void CheckPermission(Session session);
 
     /// <summary>Throws if this backend's settings are unusable. Runs before the provider is built.</summary>
-    protected virtual void CheckRequiredConfig()
-    {
-    }
+    protected abstract void CheckRequiredConfig();
 
     /// <summary>The live provider, once created in Init.</summary>
     public ICloudInstanceProvider Provider;
@@ -132,10 +126,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
 
     /// <summary>True while this backend holds an instance that may be billing: attached, or created or started by a start that has not
     /// finished (or failed). An instance only named in the settings, and never started here, is not ours to stop.</summary>
-    bool HasBillableInstance => CurrentInstance is not null || (InstanceStartedAt is not null && !string.IsNullOrWhiteSpace(Provider?.ActiveInstanceId));
-
-    /// <summary>True while this backend holds an instance it would release on Stop, attached or not (see <see cref="HasBillableInstance"/>).</summary>
-    public bool HoldsInstance => HasBillableInstance;
+    public bool HasBillableInstance => CurrentInstance is not null || (InstanceStartedAt is not null && !string.IsNullOrWhiteSpace(Provider?.ActiveInstanceId));
 
     /// <summary>Stops the instance when the runtime cap or the estimated spend cap is reached. A failed rate lookup does not block the run; only the runtime cap is guaranteed.</summary>
     async Task CheckFailsafeAsync()
@@ -154,7 +145,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         {
             try
             {
-                double? costPerHour = await Provider.GetCostPerHourAsync(Program.GlobalProgramCancel);
+                double? costPerHour = (await Provider.GetStatusAsync(cancel: Program.GlobalProgramCancel))?.CostPerHour;
                 if (costPerHour is > 0)
                 {
                     double estimatedSpend = costPerHour.Value * runtime.TotalHours;
@@ -236,8 +227,8 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
     /// <summary>The gateway token for this owner's instance, created once and remembered with the instance ID so a restart can reattach. Injected into instances this backend creates and sent by the attached child. Never logged.</summary>
     protected string WorkerToken;
 
-    /// <summary>A token set in the card for an existing machine you created yourself, or null to use (and inject) this backend's own.</summary>
-    protected virtual string ExistingWorkerToken => null;
+    /// <summary>A token set in the card for an existing machine you created yourself, or blank to use (and inject) this backend's own.</summary>
+    protected abstract string ExistingWorkerToken { get; }
 
     /// <summary>How many instance IDs per provider are remembered for orphan detection.</summary>
     const int KnownInstanceLimit = 50;
@@ -451,7 +442,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         using CancellationTokenSource cancel = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Token, Program.GlobalProgramCancel);
         try
         {
-            CloudInstanceInfo info = await provider.ConnectInstanceAsync(InstanceConfig.StartupTimeoutSec, PollIntervalMs, cancel.Token);
+            CloudInstanceInfo info = await provider.ConnectInstanceAsync(InstanceConfig.StartupTimeoutSec, cancel.Token);
             if (info is null)
             {
                 return;
@@ -494,10 +485,8 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
             return;
         }
         Logs.Info($"[{Provider?.ProviderName}] API key changed for user '{OwnerUserId}', rebuilding provider for backend #{BackendData?.ID}.");
-        ICloudInstanceProvider oldProvider = Provider;
         Provider = CreateProvider(currentKey);
         ProviderApiKey = currentKey;
-        oldProvider?.Dispose();
     }
 
     /// <summary>True while a start is in progress: the provider may already know the instance's ID, but the child is not attached yet.</summary>
@@ -526,7 +515,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
             InstanceStartedAt ??= DateTime.UtcNow;
             try
             {
-                CurrentInstance = await Provider.StartInstanceAsync(InstanceConfig.StartupTimeoutSec, PollIntervalMs, cancel.Token);
+                CurrentInstance = await Provider.StartInstanceAsync(InstanceConfig.StartupTimeoutSec, cancel.Token);
             }
             catch (Exception)
             {
@@ -556,11 +545,24 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
     }
 
     /// <summary>Hands the instance URL to an owner-bound swarm child, which does all the real work.</summary>
-    internal void AttachChildBackend()
+    void AttachChildBackend()
     {
         string title = $"[{Provider.ProviderName} {CurrentInstance.InstanceId}] {(string.IsNullOrWhiteSpace(CurrentInstance.Description) ? "Cloud Instance" : CurrentInstance.Description)}";
-        ChildBackend = CloudChildBackend.Attach(this, GetChildAddress(CurrentInstance.PublicUrl), title, InstanceConfig.StartupTimeoutSec, $"Bearer {WorkerToken}");
+        ChildBackend = CloudChildBackend.Attach(this, GetChildAddress(CurrentInstance.PublicUrl), title, InstanceConfig.StartupTimeoutSec, WorkerToken);
         Logs.Info($"[{Provider.ProviderName}] Attached Swarm backend #{ChildBackend.ID} to instance '{CurrentInstance.InstanceId}'.");
+    }
+
+    /// <summary>Removes the attached child, if any. Must be called under <see cref="InstanceLock"/>.</summary>
+    async Task DetachChildBackendAsync()
+    {
+        if (ChildBackend is null)
+        {
+            return;
+        }
+        BackendHandler.BackendData child = ChildBackend;
+        ChildBackend = null;
+        await CloudChildBackend.DetachAsync(Handler, child, Provider?.ProviderName);
+        await OnChildDetachedAsync();
     }
 
     /// <inheritdoc/>
@@ -588,13 +590,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         try
         {
             await ReattachKeptInstanceLockedAsync();
-            if (ChildBackend is not null)
-            {
-                BackendHandler.BackendData child = ChildBackend;
-                ChildBackend = null;
-                await CloudChildBackend.DetachAsync(Handler, child, Provider?.ProviderName);
-                await OnChildDetachedAsync();
-            }
+            await DetachChildBackendAsync();
             if (Provider is not null && HasBillableInstance)
             {
                 string instanceId = CurrentInstance?.InstanceId ?? Provider.ActiveInstanceId;
@@ -644,7 +640,6 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         catch (SwarmReadableErrorException)
         {
         }
-        Provider?.Dispose();
         Provider = null;
     }
 
@@ -654,13 +649,7 @@ public abstract class CloudInstanceBackendBase : AbstractT2IBackend, ICloudBacke
         await InstanceLock.WaitAsync(CancellationToken.None);
         try
         {
-            if (ChildBackend is not null)
-            {
-                BackendHandler.BackendData child = ChildBackend;
-                ChildBackend = null;
-                await CloudChildBackend.DetachAsync(Handler, child, Provider?.ProviderName);
-                await OnChildDetachedAsync();
-            }
+            await DetachChildBackendAsync();
             if (Provider is not null && HasBillableInstance)
             {
                 Logs.Warning($"[{Provider.ProviderName}] Leaving instance '{CurrentInstance?.InstanceId ?? Provider.ActiveInstanceId}' running (Keep Running On Shutdown). It bills until it is stopped; the next SwarmUI run reattaches it.");
