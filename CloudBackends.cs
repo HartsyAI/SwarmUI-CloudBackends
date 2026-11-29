@@ -36,6 +36,10 @@ public class CloudBackends : Extension
     public static readonly PermInfo PermUseGoogleCompute = Permissions.Register(new PermInfo("use_google_compute", "Use Google Compute Engine", "Allows using Google Compute Engine GPU VMs for image generation.",
         PermissionDefault.POWERUSERS, CloudPermGroup));
 
+    /// <summary>Starting, stopping and generating on Google Cloud Run GPU services.</summary>
+    public static readonly PermInfo PermUseGoogleCloudRun = Permissions.Register(new PermInfo("use_google_cloud_run", "Use Google Cloud Run", "Allows using Google Cloud Run GPU services for image generation.",
+        PermissionDefault.POWERUSERS, CloudPermGroup));
+
     /// <summary>Starting, stopping and generating on Vast.ai instances.</summary>
     public static readonly PermInfo PermUseVastAIInstances = Permissions.Register(new PermInfo("use_vastai_instances", "Use Vast.ai Instances", "Allows using Vast.ai on-demand rented instances for image generation.",
         PermissionDefault.POWERUSERS, CloudPermGroup));

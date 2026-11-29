@@ -194,6 +194,39 @@ public class CloudBackendsBackend : AbstractT2IBackend
         public int GoogleCompute_ModelDiskGb = 200;
         [ConfigComment("The VM's boot disk image. Keep the default Deep Learning VM image, which ships the NVIDIA 580 driver.")]
         public string GoogleCompute_BootImage = "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580";
+
+        [ConfigComment("Turn Google Cloud Run GPU services on or off.")]
+        public bool GoogleCloudRun_Enabled = false;
+        [SuggestionPlaceholder(Text = "pick an image, or type your own")]
+        [ConfigComment("The Docker image the service runs. Use the Hartsy worker, HartsyInference.")]
+        public string GoogleCloudRun_Image = CloudBackendTypes.DefaultGoogleImage;
+        [ConfigComment("Region for the service, for example us-central1. Cloud Run GPUs are offered in a few regions only.")]
+        public string GoogleCloudRun_Region = "us-central1";
+        [SuggestionPlaceholder(Text = "pick a GPU")]
+        [ConfigComment("The GPU the service runs on.\nNVIDIA L4 (24 GB) is the cheaper choice. RTX PRO 6000 (96 GB) needs at least 20 vCPU and 80 GB memory.")]
+        public string GoogleCloudRun_GpuType = "nvidia-l4";
+        [ConfigComment("vCPUs for the service. The minimum is 4 for an L4 and 20 for an RTX PRO 6000.")]
+        public int GoogleCloudRun_Cpu = 8;
+        [ConfigComment("Memory for the service, in GB. The minimum is 16 for an L4 and 80 for an RTX PRO 6000.")]
+        public int GoogleCloudRun_MemoryGi = 32;
+        [SuggestionPlaceholder(Text = "Cloud Storage bucket name")]
+        [ConfigComment("A Cloud Storage bucket with your models, mounted read-only at /models.\nThe bucket's root must hold the Models folder contents. Blank uses the models inside the worker image.")]
+        public string GoogleCloudRun_ModelBucket = "";
+        [ConfigComment("Keeps the GPU available across a zone failure. Off is cheaper, and its quota is easier to get.")]
+        public bool GoogleCloudRun_ZonalRedundancy = false;
+        [ConfigComment("The port SwarmUI's worker listens on inside the service.\nChange it only for a custom image that listens elsewhere.")]
+        public int GoogleCloudRun_SwarmUIPort = 7801;
+        [ConfigComment("Leave the service running when SwarmUI shuts down, and reattach it on the next start.")]
+        public bool GoogleCloudRun_KeepRunningOnShutdown = false;
+        [ManualSettingsOptions(Vals = ["0", "30", "60", "120", "240", "480", "720", "1440"], ManualNames = ["Off", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours"])]
+        [ConfigComment("Safety stop: deletes the service after it has run this long, in case you forget it.")]
+        public int GoogleCloudRun_MaxRuntimeMinutes = 240;
+        [ManualSettingsOptions(Vals = ["0", "1", "2", "5", "10", "20", "50", "100"], ManualNames = ["Off", "$1", "$2", "$5", "$10", "$20", "$50", "$100"])]
+        [ConfigComment("Safety stop by cost. It needs prices, which are not read yet, so it does nothing until they are.")]
+        public double GoogleCloudRun_MaxSpendUsd = 0;
+        [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
+        [ConfigComment("How long to wait for the service to start and the worker to answer. The first start pulls the image, so allow several minutes.")]
+        public int GoogleCloudRun_StartupTimeoutSec = 900;
     }
 
     /// <summary>Settings the card folds into each section's collapsed Advanced group.</summary>
@@ -203,7 +236,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodPods_TemplateId", "RunPodPods_GpuCount", "RunPodPods_VolumeGb", "RunPodPods_VolumeMountPath", "RunPodPods_SwarmUIPort", "RunPodPods_StartupTimeoutSec", "RunPodPods_KeepRunningOnShutdown",
         "VastAI_StartupTimeoutSec",
         "VastAIInstance_TemplateHashId", "VastAIInstance_VolumeMountPath", "VastAIInstance_SwarmUIPort", "VastAIInstance_StartupTimeoutSec",
-        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec", "GoogleCompute_KeepRunningOnShutdown", "GoogleCompute_ModelDiskGb"
+        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec", "GoogleCompute_KeepRunningOnShutdown", "GoogleCompute_ModelDiskGb",
+        "GoogleCloudRun_ZonalRedundancy", "GoogleCloudRun_SwarmUIPort", "GoogleCloudRun_StartupTimeoutSec", "GoogleCloudRun_KeepRunningOnShutdown"
     ];
 
     /// <summary>This backend's settings.</summary>
@@ -225,7 +259,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
         new("RunPodPods_", "RunPod GPU Pods", "runpod_api", IsInstance: true, CloudBackendTypes.RunPodPods, "runpod-pods.md"),
         new("VastAI_", "Vast.ai Serverless", "vastai_api", IsInstance: false, CloudBackendTypes.VastAI, "vastai-serverless.md"),
         new("VastAIInstance_", "Vast.ai Instances", "vastai_api", IsInstance: true, CloudBackendTypes.VastAIInstance, "vastai-instances.md"),
-        new("GoogleCompute_", "Google Compute Engine", "gcloud_api", IsInstance: true, CloudBackendTypes.GoogleCompute, "google-compute.md")
+        new("GoogleCompute_", "Google Compute Engine", "gcloud_api", IsInstance: true, CloudBackendTypes.GoogleCompute, "google-compute.md"),
+        new("GoogleCloudRun_", "Google Cloud Run", "gcloud_api", IsInstance: true, CloudBackendTypes.GoogleCloudRun, "google-cloudrun.md")
     ];
 
     /// <summary>Looks up a provider definition by its settings prefix (e.g. "RunPodPods_").</summary>
@@ -239,6 +274,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "VastAI_" => Config.VastAI_Enabled,
         "VastAIInstance_" => Config.VastAIInstance_Enabled,
         "GoogleCompute_" => Config.GoogleCompute_Enabled,
+        "GoogleCloudRun_" => Config.GoogleCloudRun_Enabled,
         _ => false
     };
 
@@ -314,6 +350,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
     {
         "RunPodPods_" => Config.RunPodPods_KeepRunningOnShutdown,
         "GoogleCompute_" => Config.GoogleCompute_KeepRunningOnShutdown,
+        "GoogleCloudRun_" => Config.GoogleCloudRun_KeepRunningOnShutdown,
         _ => false
     };
 
@@ -323,6 +360,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
     {
         "RunPodPods_" => nameof(RunPodPodsBackend),
         "GoogleCompute_" => nameof(GoogleComputeBackend),
+        "GoogleCloudRun_" => nameof(GoogleCloudRunBackend),
         _ => ""
     };
 
@@ -424,6 +462,10 @@ public class CloudBackendsBackend : AbstractT2IBackend
             if (settings is GoogleComputeBackend.Settings google)
             {
                 google.InstanceName = uniqueName;
+            }
+            if (settings is GoogleCloudRunBackend.Settings run)
+            {
+                run.InstanceName = uniqueName;
             }
             Logs.Info($"[CloudBackends] Spawning {def.Label} child of backend #{BackendData.ID} for user '{user.UserID}'.");
             BackendHandler.BackendData data = Handler.AddNewNonrealBackend(def.Type, BackendData, settings, newData =>

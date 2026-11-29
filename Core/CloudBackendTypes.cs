@@ -24,7 +24,8 @@ public static class CloudBackendTypes
     {
         ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-runpod:2.0.0-comfyui", "Hartsy worker, ComfyUI")],
         ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")],
-        ["GoogleCompute_"] = [(DefaultGoogleImage, "Hartsy worker, HartsyInference (needs a CUDA 13 driver)")]
+        ["GoogleCompute_"] = [(DefaultGoogleImage, "Hartsy worker, HartsyInference (needs a CUDA 13 driver)")],
+        ["GoogleCloudRun_"] = [(DefaultGoogleImage, "Hartsy worker, HartsyInference (needs a CUDA 13 driver)")]
     };
 
     /// <summary>True for worker images whose backend needs a CUDA 13 driver: HartsyInference's GPU kernels are PTX 9.0.</summary>
@@ -47,6 +48,9 @@ public static class CloudBackendTypes
 
     /// <summary>Hidden type record for the Google Compute Engine GPU VM child backend.</summary>
     public static readonly BackendHandler.BackendType GoogleCompute = BuildHidden<GoogleComputeBackend>("googlecompute_instance_hidden", "Google Compute Engine");
+
+    /// <summary>Hidden type record for the Google Cloud Run GPU service child backend.</summary>
+    public static readonly BackendHandler.BackendType GoogleCloudRun = BuildHidden<GoogleCloudRunBackend>("googlecloudrun_instance_hidden", "Google Cloud Run");
 
     /// <summary>Type record for the owner-gated swarm backend attached to a started cloud instance (see <see cref="OwnerBoundSwarmBackend"/>).</summary>
     public static readonly BackendHandler.BackendType OwnerBoundSwarm = BuildHidden<OwnerBoundSwarmBackend>("cloudbackends_owner_swarm_hidden", "Cloud Instance Swarm");

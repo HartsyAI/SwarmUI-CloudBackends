@@ -42,6 +42,10 @@ public static class CloudBackendsWebAPI
         API.RegisterAPICall(GoogleComputeStartInstanceWS, true, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(GoogleComputeStopInstance, true, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(GoogleComputeGetInstanceStatus, false, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleCloudRunStartInstance, true, CloudBackends.PermUseGoogleCloudRun);
+        API.RegisterAPICall(GoogleCloudRunStartInstanceWS, true, CloudBackends.PermUseGoogleCloudRun);
+        API.RegisterAPICall(GoogleCloudRunStopInstance, true, CloudBackends.PermUseGoogleCloudRun);
+        API.RegisterAPICall(GoogleCloudRunGetInstanceStatus, false, CloudBackends.PermUseGoogleCloudRun);
         API.RegisterAPICall(CloudListEndpoints, false, Permissions.ViewBackendsList);
     }
 
@@ -113,7 +117,8 @@ public static class CloudBackendsWebAPI
     [
         new("runpod", "RunPod", "runpod_api", CloudBackends.PermUseRunPodPods, "RunPod GPU Pods", "pod", nameof(RunPodPodsBackend), key => new RunPodPodsProvider(key, new RunPodPodsBackend.Settings())),
         new("vastai", "Vast.ai", "vastai_api", CloudBackends.PermUseVastAIInstances, "Vast.ai Instances", "instance", nameof(VastAIInstanceBackend), key => new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings())),
-        new("google", "Google Cloud", "gcloud_api", CloudBackends.PermUseGoogleCompute, "Google Compute Engine", "instance", nameof(GoogleComputeBackend), key => new GoogleComputeProvider(key, new GoogleComputeBackend.Settings()))
+        new("google", "Google Cloud", "gcloud_api", CloudBackends.PermUseGoogleCompute, "Google Compute Engine", "instance", nameof(GoogleComputeBackend), key => new GoogleComputeProvider(key, new GoogleComputeBackend.Settings())),
+        new("googlerun", "Google Cloud Run", "gcloud_api", CloudBackends.PermUseGoogleCloudRun, "Google Cloud Run", "service", nameof(GoogleCloudRunBackend), key => new GoogleCloudRunProvider(key, new GoogleCloudRunBackend.Settings()))
     ];
 
     /// <summary>The user's instance backend under a card, spawned on their own API key if they have none yet. Accepts the card's ID or the instance backend's own ID.
@@ -492,6 +497,53 @@ public static class CloudBackendsWebAPI
         return InstanceStatusImpl<GoogleComputeBackend>(session, backend_id, force_refresh, CloudBackendsBackend.ProviderByPrefix("GoogleCompute_"));
     }
 
+    [API.APIDescription("Starts (or creates) the user's Google Cloud Run GPU service and attaches its worker. Returns once the worker's SwarmUI answers, which can take several minutes on a first start.",
+        """
+            "message": "Instance started for backend #1."
+        """)]
+    public static Task<JObject> GoogleCloudRunStartInstance(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        return InstanceActionImpl<GoogleCloudRunBackend>(session, backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCloudRun_"), start: true);
+    }
+
+    [API.APIDescription("Websocket variant of GoogleCloudRunStartInstance: streams {\"status\": ...} while the service starts, then a final {\"message\": ..., \"done\": true} or {\"error\": ...}.",
+        """
+            "status": "Starting Google Cloud Run instance (up to 900s)..." // repeated, then:
+            "message": "Instance started for backend #1.", "done": true
+        """)]
+    public static async Task<JObject> GoogleCloudRunStartInstanceWS(WebSocket socket, Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        await API.RunWebsocketHandlerCallWS(InstanceActionInternal<GoogleCloudRunBackend>, session, (backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCloudRun_"), true), socket);
+        return null;
+    }
+
+    [API.APIDescription("Detaches the worker of the user's Google Cloud Run service, then deletes the service. The models stay in the bucket.",
+        """
+            "message": "Instance stopped for backend #1."
+        """)]
+    public static Task<JObject> GoogleCloudRunStopInstance(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        return InstanceActionImpl<GoogleCloudRunBackend>(session, backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCloudRun_"), start: false);
+    }
+
+    [API.APIDescription("Gets the live status of the user's Google Cloud Run service. Cost is not yet reported, so cost_per_hour is 0. Cached for a few seconds.",
+        """
+            "has_instance": true,
+            "instance_id": "us-central1/swarmui-cloudbackends-3",
+            "status": "running",
+            "gpu_name": "L4",
+            "gpu_count": 1,
+            "cost_per_hour": 0,
+            "uptime_seconds": 123,
+            "allowed_actions": [],
+            "public_url": "https://swarmui-cloudbackends-3-abc.a.run.app"
+        """)]
+    public static Task<JObject> GoogleCloudRunGetInstanceStatus(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id,
+        [API.APIParameter("Skip the status cache, for example right after a Start or Stop.")] bool force_refresh = false)
+    {
+        return InstanceStatusImpl<GoogleCloudRunBackend>(session, backend_id, force_refresh, CloudBackendsBackend.ProviderByPrefix("GoogleCloudRun_"));
+    }
+
     [API.APIDescription("Lists what the user's Google Cloud project can use for Compute Engine GPU VMs in one region, for the card's dropdowns: GPU zones, the curated GPU machine types with the zones that offer their GPU, and GPU quotas.",
         """
             "project_id": "my-project", "region": "us-central1",
@@ -601,6 +653,14 @@ public static class CloudBackendsWebAPI
                 entry["start_call_ws"] = "GoogleComputeStartInstanceWS";
                 entry["stop_call"] = "GoogleComputeStopInstance";
                 entry["status_call"] = "GoogleComputeGetInstanceStatus";
+            }
+            else if (def.Prefix == "GoogleCloudRun_")
+            {
+                entry["item_label"] = "Service";
+                entry["start_call"] = "GoogleCloudRunStartInstance";
+                entry["start_call_ws"] = "GoogleCloudRunStartInstanceWS";
+                entry["stop_call"] = "GoogleCloudRunStopInstance";
+                entry["status_call"] = "GoogleCloudRunGetInstanceStatus";
             }
             providers.Add(entry);
         }
@@ -781,7 +841,7 @@ public static class CloudBackendsWebAPI
         OrphanSource source = OrphanSources.FirstOrDefault(s => s.ID == provider);
         if (source is null)
         {
-            return Error($"Unknown provider '{provider}'. Use 'runpod', 'vastai' or 'google'.", "invalid_provider");
+            return Error($"Unknown provider '{provider}'. Use 'runpod', 'vastai', 'google' or 'googlerun'.", "invalid_provider");
         }
         string key = CloudAccess.ApiKey(session.User, source.KeyType);
         if (string.IsNullOrEmpty(key) || !session.User.HasPermission(source.Permission))

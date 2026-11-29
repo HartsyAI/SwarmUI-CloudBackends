@@ -29,6 +29,9 @@ class CloudBackendsHelper {
             },
             'GoogleCompute_': {
                 article: 'a', hasAllowedActions: false, pickerField: 'GoogleCompute_MachineType', priceSource: 'google', idField: 'machine_type', priceField: 'price_per_hr'
+            },
+            'GoogleCloudRun_': {
+                article: 'a', hasAllowedActions: false, pickerField: 'GoogleCloudRun_GpuType', priceSource: 'google-run', idField: 'value', priceField: 'price'
             }
         };
         /** Plain labels for settings, by name without the provider prefix. The saved field names don't change. */
@@ -40,7 +43,8 @@ class CloudBackendsHelper {
             TemplateId: 'Template', TemplateHashId: 'Template', GpuCount: 'GPU Count', VolumeGb: 'Pod Volume (GB)', VolumeMountPath: 'Volume Mount Path',
             SwarmUIPort: 'SwarmUI Port', KeepRunningOnShutdown: 'Keep Running On Shutdown',
             Region: 'Region', Zone: 'Zone', Spot: 'Spot VM', BootDiskGb: 'Boot Disk', BootImage: 'Boot Image',
-            ModelBucket: 'Model Bucket', AllowedSourceRanges: 'Allowed Sources', ModelDiskName: 'Model Disk', ModelDiskGb: 'Model Disk Size'
+            ModelBucket: 'Model Bucket', AllowedSourceRanges: 'Allowed Sources', ModelDiskName: 'Model Disk', ModelDiskGb: 'Model Disk Size',
+            Cpu: 'vCPU', MemoryGi: 'Memory (GB)', ZonalRedundancy: 'Zonal Redundancy'
         };
         /**
          * Fields that only matter when another field is set. 'hide' removes the row; 'dim' greys it out, for a field the
@@ -260,6 +264,10 @@ class CloudBackendsHelper {
                 v => v.id,
                 v => `${v.name || v.id} · ${v.size_gb || '?'}GB`);
         }
+        choices['GoogleCloudRun_GpuType'] = {
+            values: ['nvidia-l4', 'nvidia-rtx-pro-6000'],
+            names: ['NVIDIA L4 (24 GB)', 'NVIDIA RTX PRO 6000 (96 GB)']
+        };
         let google = this.optionsFor('google', backendId);
         if (google) {
             let machines = google.machines || [];
