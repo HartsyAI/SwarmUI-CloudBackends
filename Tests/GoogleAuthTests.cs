@@ -72,6 +72,17 @@ public class GoogleAuthTests
     }
 
     [Test]
+    public void OneKeyGivesOneSharedTokenSource()
+    {
+        string pem = NewPem(out RSA rsa);
+        using (rsa)
+        {
+            string json = KeyJson(pem);
+            Assert.That(GoogleTokenSource.For(json), Is.SameAs(GoogleTokenSource.For(json)));
+        }
+    }
+
+    [Test]
     public void RejectsEmptyKey()
     {
         SwarmReadableErrorException ex = Assert.Throws<SwarmReadableErrorException>(() => GoogleCredentials.Parse("   "));
