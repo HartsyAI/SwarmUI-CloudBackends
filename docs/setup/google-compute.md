@@ -43,6 +43,7 @@ Turn on **Google Compute Engine** on the Cloud Backends card, then set:
 - **Machine.** `g2-standard-8` is one NVIDIA L4 (24 GB). `g4-standard-48` is one RTX PRO 6000 (96 GB).
 - **Image.** The Hartsy worker. It is pinned to an edge build until a versioned tag is published.
 - **Model bucket.** Optional. A Cloud Storage bucket with your models, mounted read-only on the VM. Blank uses the models inside the image.
+- **Model disk.** Optional. A persistent disk that holds the models and survives the VM being deleted. It is created on first start in one zone, which pins the VM to that zone. The first start copies the models from the bucket, when both are set. Keep Running On Shutdown leaves the VM up between SwarmUI restarts.
 - **Allowed sources.** Which addresses may reach the worker port. The default `0.0.0.0/0` opens it to the internet, and the worker token travels over plain HTTP. Narrow it to your own address, such as `203.0.113.7/32`, when you can.
 - **Max Runtime.** A safety stop after this many minutes. Keep it on while testing.
 

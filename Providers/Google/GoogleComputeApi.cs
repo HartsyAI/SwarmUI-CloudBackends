@@ -203,6 +203,53 @@ public class GoogleComputeApi
         await WaitForOperationAsync("/global", op as JObject, cancel);
     }
 
+    /// <summary>Makes sure a persistent model disk exists in a zone. Creates it when missing and leaves an existing disk alone. The disk is never deleted by this extension.</summary>
+    /// <param name="zone">Zone for the disk.</param>
+    /// <param name="name">Disk name.</param>
+    /// <param name="sizeGb">Size to create the disk with, in GB.</param>
+    /// <param name="cancel">Cancels the wait.</param>
+    public async Task EnsureDiskAsync(string zone, string name, int sizeGb, CancellationToken cancel = default)
+    {
+        JToken existing = await Api.ApiAsync(HttpMethod.Get, $"/zones/{zone}/disks/{name}", null, cancel, allowNotFound: true);
+        if (existing is not null)
+        {
+            return;
+        }
+        JObject body = new()
+        {
+            ["name"] = name,
+            ["sizeGb"] = sizeGb.ToString(),
+            ["type"] = $"zones/{zone}/diskTypes/pd-balanced"
+        };
+        JToken op = await Api.ApiAsync(HttpMethod.Post, $"/zones/{zone}/disks", body, cancel);
+        await WaitForOperationAsync($"/zones/{zone}", op as JObject, cancel);
+    }
+
+    /// <summary>The zone a named disk lives in, or null when no disk of that name exists in the project.</summary>
+    /// <param name="name">Disk name.</param>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<string> FindDiskZoneAsync(string name, CancellationToken cancel = default)
+    {
+        string filter = Uri.EscapeDataString($"name={name}");
+        JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/aggregated/disks?filter={filter}", null, cancel);
+        List<string> zones = [];
+        if (resp?["items"] is JObject items)
+        {
+            foreach (KeyValuePair<string, JToken> scope in items)
+            {
+                if (scope.Value?["disks"] is JArray disks && disks.Count > 0)
+                {
+                    zones.Add(scope.Key.StartsWith("zones/", StringComparison.Ordinal) ? scope.Key["zones/".Length..] : scope.Key);
+                }
+            }
+        }
+        if (zones.Count > 1)
+        {
+            throw new SwarmReadableErrorException($"More than one disk named '{name}' exists ({string.Join(", ", zones)}). Rename or delete one, so the card knows which to use.");
+        }
+        return zones.Count == 1 ? zones[0] : null;
+    }
+
     /// <summary>The last lines of an instance's serial console, which is where a failed startup script writes its errors, or null if none could be read.</summary>
     /// <param name="zone">Zone the instance is in.</param>
     /// <param name="name">Instance name.</param>

@@ -184,6 +184,14 @@ public class CloudBackendsBackend : AbstractT2IBackend
         [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
         [ConfigComment("How long to wait for the VM to boot and the worker to answer. The first boot pulls the image, so allow several minutes.")]
         public int GoogleCompute_StartupTimeoutSec = 900;
+        [ConfigComment("Leave the VM running when SwarmUI shuts down, and reattach it on the next start. Off stops it on shutdown, as any other shutdown does.")]
+        public bool GoogleCompute_KeepRunningOnShutdown = false;
+        [SuggestionPlaceholder(Text = "leave blank for no model disk")]
+        [ConfigComment("A persistent disk that holds the models. It survives the VM being deleted.\nCreated on first start, in one zone, which pins the VM to that zone. The first start copies the models from the bucket above, when one is set.")]
+        public string GoogleCompute_ModelDiskName = "";
+        [ManualSettingsOptions(Vals = ["200", "500", "1000"], ManualNames = ["200 GB", "500 GB", "1 TB"])]
+        [ConfigComment("Size of the model disk when it is created. Grow it later in the Google Cloud console.")]
+        public int GoogleCompute_ModelDiskGb = 200;
         [ConfigComment("The VM's boot disk image. Keep the default Deep Learning VM image, which ships the NVIDIA 580 driver.")]
         public string GoogleCompute_BootImage = "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580";
     }
@@ -195,7 +203,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodPods_TemplateId", "RunPodPods_GpuCount", "RunPodPods_VolumeGb", "RunPodPods_VolumeMountPath", "RunPodPods_SwarmUIPort", "RunPodPods_StartupTimeoutSec", "RunPodPods_KeepRunningOnShutdown",
         "VastAI_StartupTimeoutSec",
         "VastAIInstance_TemplateHashId", "VastAIInstance_VolumeMountPath", "VastAIInstance_SwarmUIPort", "VastAIInstance_StartupTimeoutSec",
-        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec"
+        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec", "GoogleCompute_KeepRunningOnShutdown", "GoogleCompute_ModelDiskGb"
     ];
 
     /// <summary>This backend's settings.</summary>
@@ -281,25 +289,42 @@ public class CloudBackendsBackend : AbstractT2IBackend
         ReattachKeptInstances();
     }
 
-    /// <summary>Creates, in the background, the pod backends of users whose pod an earlier run left running under Keep Running On Shutdown (which only RunPod GPU Pods has),
+    /// <summary>Creates, in the background, the instance backends of users whose instance an earlier run left running under Keep Running On Shutdown (every instance section that has it on),
     /// so status, Stop and the safety stops cover it again without anyone pressing Start. Creating one only reattaches; it never starts anything.</summary>
     void ReattachKeptInstances()
     {
-        if (!Config.RunPodPods_Enabled || !Config.RunPodPods_KeepRunningOnShutdown)
+        foreach (ProviderDef def in Providers.Where(d => d.IsInstance && IsProviderEnabled(d) && IsKeepRunning(d)))
         {
-            return;
-        }
-        ProviderDef def = ProviderByPrefix("RunPodPods_");
-        foreach (string userId in UsersWithKey(def.KeyType))
-        {
-            User user = Program.Sessions.GetUser(userId, makeNew: false);
-            if (CloudInstanceBackendBase.HasHeldInstance(user, nameof(RunPodPodsBackend), BackendData.ID))
+            string backendClass = BackendClassName(def);
+            foreach (string userId in UsersWithKey(def.KeyType))
             {
-                Logs.Info($"[CloudBackends] Reattaching the {def.Label} machine that user '{userId}' kept running through the last shutdown.");
-                _ = Utilities.RunCheckedTask(() => EnsureChildForUser(user, def), "cloud backends reattach");
+                User user = Program.Sessions.GetUser(userId, makeNew: false);
+                if (CloudInstanceBackendBase.HasHeldInstance(user, backendClass, BackendData.ID))
+                {
+                    Logs.Info($"[CloudBackends] Reattaching the {def.Label} instance that user '{userId}' kept running through the last shutdown.");
+                    _ = Utilities.RunCheckedTask(() => EnsureChildForUser(user, def), "cloud backends reattach");
+                }
             }
         }
     }
+
+    /// <summary>True when an instance section has Keep Running On Shutdown on.</summary>
+    /// <param name="def">The instance section.</param>
+    bool IsKeepRunning(ProviderDef def) => def.Prefix switch
+    {
+        "RunPodPods_" => Config.RunPodPods_KeepRunningOnShutdown,
+        "GoogleCompute_" => Config.GoogleCompute_KeepRunningOnShutdown,
+        _ => false
+    };
+
+    /// <summary>The C# class name of an instance section's backend. Held-instance records are keyed by it, as the backend's own type name.</summary>
+    /// <param name="def">The instance section.</param>
+    internal static string BackendClassName(ProviderDef def) => def.Prefix switch
+    {
+        "RunPodPods_" => nameof(RunPodPodsBackend),
+        "GoogleCompute_" => nameof(GoogleComputeBackend),
+        _ => ""
+    };
 
     /// <summary>Creates, in the background, the serverless backends of every user who already has that provider's API key, which
     /// loads their saved cloud model lists. Core checks a model name before any backend sees a request, so without this a

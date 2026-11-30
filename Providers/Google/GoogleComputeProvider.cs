@@ -7,7 +7,7 @@ namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 
 /// <summary><see cref="ICloudInstanceProvider"/> for Google Compute Engine GPU VMs. Starting resolves a VM (an explicit one, else the one this card remembers, else one found by name, else a new one in the first zone with free capacity), starts it if it is stopped,
 /// waits for it to run with an external IP, checks that the worker port accepts connections, then waits for SwarmUI on it. The worker runs from the boot script in <see cref="GoogleStartupScript"/>.
-/// Instance IDs are <c>zone/name</c>. Billing runs while a VM is running; releasing deletes it (with its boot disk) or stops it, per the settings.
+/// Instance IDs are <c>zone/name</c>. Billing runs while a VM is running; releasing deletes it (its boot disk too, but never the model disk) or stops it, per the settings.
 /// Prices are not yet read from the Cloud Billing Catalog, so <see cref="CloudInstanceStatus.CostPerHour"/> is 0 and the Max Spend failsafe stays off until that lands.</summary>
 /// <param name="apiKey">The service account JSON key, as the user pasted it.</param>
 /// <param name="settings">Machine, zone, disk and port settings from the card.</param>
@@ -74,70 +74,53 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(maxWaitSeconds);
         (string zone, string name) = await ResolveAsync(cancel);
-        JObject inst = await Api.GetInstanceAsync(zone, name, cancel);
-        if (inst is null)
-        {
-            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' disappeared while starting.");
-        }
-        string state = inst["status"]?.ToString() ?? "";
-        if (state is "TERMINATED" or "STOPPED" or "SUSPENDED")
+        JObject inst = await Api.GetInstanceAsync(zone, name, cancel)
+            ?? throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' disappeared while starting.");
+        if (IsStopped(inst["status"]?.ToString()))
         {
             Logs.Info($"[Google Compute] Starting stopped instance '{zone}/{name}'.");
             await Api.InstanceActionAsync(zone, name, "start", cancel);
         }
-        CloudInstanceStatus live = null;
-        string lastState = null;
-        while (DateTime.UtcNow < deadline)
+        CloudInstanceStatus live = await WaitForRunningAsync(zone, name, maxWaitSeconds, deadline, cancel);
+        return await ConnectWorkerAsync(zone, name, live, deadline, cancel);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Waits for the worker on the VM this provider is bound to, without starting anything. A stopped VM is refused, since reconnecting must never start billing.</remarks>
+    public async Task<CloudInstanceInfo> ConnectInstanceAsync(int maxWaitSeconds, CancellationToken cancel = default)
+    {
+        if (string.IsNullOrWhiteSpace(InstanceKey))
         {
-            cancel.ThrowIfCancellationRequested();
-            try
-            {
-                live = StatusFromInstance(await Api.GetInstanceAsync(zone, name, cancel), settings.SwarmUIPort);
-                string stateText = live?.Status ?? "unknown";
-                if (stateText != lastState)
-                {
-                    Logs.Info($"[Google Compute] Instance '{zone}/{name}' is {stateText}.");
-                    lastState = stateText;
-                }
-                if (live?.Status == "terminated")
-                {
-                    throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' was terminated while starting. Spot VMs are reclaimed by Google when capacity is needed; start again, or turn Spot off.");
-                }
-                if (live?.PublicUrl is not null && live.Status == "running")
-                {
-                    break;
-                }
-            }
-            catch (SwarmReadableErrorException)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                Logs.Verbose($"[Google Compute] Instance poll error: {ex.Message}");
-            }
-            await Task.Delay(ICloudInstanceProvider.PollIntervalMs, cancel);
+            return null;
         }
-        if (live?.PublicUrl is null || live.Status != "running")
+        (string zone, string name) = SplitKey(InstanceKey);
+        JObject inst = await Api.GetInstanceAsync(zone, name, cancel)
+            ?? throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' no longer exists.");
+        if (IsStopped(inst["status"]?.ToString()))
         {
-            string serial = await Api.SerialTailAsync(zone, name, cancel);
-            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' did not start within {maxWaitSeconds}s (last: {lastState ?? "unknown"})."
-                + (serial is null ? "" : $" Last serial output:\n{serial}"));
+            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' is stopped. Press Start Instance to run it again.");
         }
-        string url = live.PublicUrl;
-        DateTime portUntil = Min(deadline, DateTime.UtcNow.AddSeconds(PortReachSeconds));
-        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel, "Google Compute"))
+        DateTime deadline = DateTime.UtcNow.AddSeconds(maxWaitSeconds);
+        CloudInstanceStatus live = await WaitForRunningAsync(zone, name, maxWaitSeconds, deadline, cancel);
+        return await ConnectWorkerAsync(zone, name, live, deadline, cancel);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Binds to a VM an earlier run kept under Keep Running On Shutdown, whatever its state, and returns its status. Null when the VM is gone.</remarks>
+    public async Task<CloudInstanceStatus> AdoptInstanceAsync(string instanceId, CancellationToken cancel = default)
+    {
+        if (!TrySplitKey(instanceId?.Trim(), out (string Zone, string Name) parts))
         {
-            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' is running at {url}, but nothing accepted a connection on port {settings.SwarmUIPort}. Check that the firewall rule '{FirewallRuleName}' allows your IP ({settings.AllowedSourceRanges}). The VM keeps billing until it is stopped; Stop Instance or the Max Runtime failsafe ends that.");
+            return null;
         }
-        await Api.WaitForWorkerAsync(url, deadline, $"Check that the worker container is running on '{zone}/{name}' (its serial output shows the boot script's progress), and that port {settings.SwarmUIPort} is open.", workerToken, cancel);
-        Logs.Info($"[Google Compute] SwarmUI is up on instance '{zone}/{name}' at {url}");
-        return new CloudInstanceInfo
+        JObject inst = await Api.GetInstanceAsync(parts.Zone, parts.Name, cancel);
+        if (!CanReuse(inst))
         {
-            PublicUrl = url,
-            InstanceId = $"{zone}/{name}",
-            Description = live.GpuCount > 0 && !string.IsNullOrWhiteSpace(live.GpuName) ? $"{live.GpuCount}x {live.GpuName}" : "Google Compute instance"
-        };
+            return null;
+        }
+        InstanceKey = $"{parts.Zone}/{parts.Name}";
+        Logs.Info($"[Google Compute] Reattached instance '{InstanceKey}' ({inst["status"]}), kept from an earlier SwarmUI run.");
+        return StatusFromInstance(inst, settings.SwarmUIPort);
     }
 
     /// <inheritdoc/>
@@ -150,7 +133,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         (string zone, string name) = SplitKey(InstanceKey);
         if (settings.DeleteOnStop && string.IsNullOrWhiteSpace(settings.InstanceId))
         {
-            Logs.Info($"[Google Compute] Deleting instance '{zone}/{name}' and its boot disk...");
+            Logs.Info($"[Google Compute] Deleting instance '{zone}/{name}' (its model disk is kept)...");
             await Api.DeleteInstanceAsync(zone, name, cancel);
             InstanceKey = "";
         }
@@ -182,6 +165,70 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         (string zone, string name) = SplitKey(instanceId);
         Logs.Info($"[Google Compute] Stopping instance '{zone}/{name}'...");
         await Api.InstanceActionAsync(zone, name, "stop", cancel);
+    }
+
+    /// <summary>Waits until the VM has an external IP and reports RUNNING. Throws with the VM's serial output when it does not get there in time.</summary>
+    async Task<CloudInstanceStatus> WaitForRunningAsync(string zone, string name, int maxWaitSeconds, DateTime deadline, CancellationToken cancel)
+    {
+        CloudInstanceStatus live = null;
+        string lastState = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                live = StatusFromInstance(await Api.GetInstanceAsync(zone, name, cancel), settings.SwarmUIPort);
+                string stateText = live?.Status ?? "unknown";
+                if (stateText != lastState)
+                {
+                    Logs.Info($"[Google Compute] Instance '{zone}/{name}' is {stateText}.");
+                    lastState = stateText;
+                }
+                if (live?.Status == "terminated")
+                {
+                    throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' stopped while starting. A Spot VM is reclaimed by Google when capacity is needed; press Start Instance to run it again, or turn Spot off.");
+                }
+                if (live?.PublicUrl is not null && live.Status == "running")
+                {
+                    break;
+                }
+            }
+            catch (SwarmReadableErrorException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logs.Verbose($"[Google Compute] Instance poll error: {ex.Message}");
+            }
+            await Task.Delay(ICloudInstanceProvider.PollIntervalMs, cancel);
+        }
+        if (live?.PublicUrl is null || live.Status != "running")
+        {
+            string serial = await Api.SerialTailAsync(zone, name, cancel);
+            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' did not start within {maxWaitSeconds}s (last: {lastState ?? "unknown"})."
+                + (serial is null ? "" : $" Last serial output:\n{serial}"));
+        }
+        return live;
+    }
+
+    /// <summary>Waits for the worker port and then for SwarmUI on a running VM, and returns where it answers.</summary>
+    async Task<CloudInstanceInfo> ConnectWorkerAsync(string zone, string name, CloudInstanceStatus live, DateTime deadline, CancellationToken cancel)
+    {
+        string url = live.PublicUrl;
+        DateTime portUntil = Min(deadline, DateTime.UtcNow.AddSeconds(PortReachSeconds));
+        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel, "Google Compute"))
+        {
+            throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' is running at {url}, but nothing accepted a connection on port {settings.SwarmUIPort}. Check that the firewall rule '{FirewallRuleName}' allows your IP ({settings.AllowedSourceRanges}). The VM keeps billing until it is stopped; Stop Instance or the Max Runtime failsafe ends that.");
+        }
+        await Api.WaitForWorkerAsync(url, deadline, $"Check that the worker container is running on '{zone}/{name}' (its serial output shows the boot script's progress), and that port {settings.SwarmUIPort} is open.", workerToken, cancel);
+        Logs.Info($"[Google Compute] SwarmUI is up on instance '{zone}/{name}' at {url}");
+        return new CloudInstanceInfo
+        {
+            PublicUrl = url,
+            InstanceId = $"{zone}/{name}",
+            Description = live.GpuCount > 0 && !string.IsNullOrWhiteSpace(live.GpuName) ? $"{live.GpuCount}x {live.GpuName}" : "Google Compute instance"
+        };
     }
 
     /// <summary>Finds or creates the VM this start should use, and remembers its ID.</summary>
@@ -219,14 +266,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         return await CreateAsync(wanted, cancel);
     }
 
-    /// <summary>True when an existing VM should be reused rather than replaced. Any state counts: a stopped VM (TERMINATED in Compute Engine's terms) is started, not recreated, because a second VM with the same name cannot be created.</summary>
-    /// <param name="inst">Instance resource, or null when it does not exist.</param>
-    internal static bool CanReuse(JObject inst)
-    {
-        return inst is not null;
-    }
-
-    /// <summary>Creates a VM in the first zone of the region that has the GPU and free capacity.</summary> Zones are tried in order, and a zone without capacity moves on to the next.</summary>
+    /// <summary>Creates a VM. Without a model disk, zones are tried in order until one has free capacity. With a model disk, the VM goes in the disk's zone, which is fixed once the disk exists, so there is no fallback.</summary>
     async Task<(string Zone, string Name)> CreateAsync(string name, CancellationToken cancel)
     {
         GoogleComputeApi.MachineSpec? machine = GoogleComputeApi.FindMachine(settings.MachineType);
@@ -234,14 +274,39 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         {
             throw new SwarmReadableErrorException($"Machine type '{settings.MachineType}' is not one of the GPU machines the card offers ({string.Join(", ", GoogleComputeApi.GpuMachines.Select(m => m.MachineType))}).");
         }
-        List<string> zones = string.IsNullOrWhiteSpace(settings.Zone)
-            ? await Api.ZonesWithGpuAsync(settings.Region, machine.Value.GpuType, cancel)
-            : new List<string> { settings.Zone };
+        string diskName = settings.ModelDiskName?.Trim() ?? "";
+        bool useDisk = diskName.Length > 0;
+        List<string> zones;
+        if (useDisk)
+        {
+            string diskZone = await Api.FindDiskZoneAsync(diskName, cancel);
+            if (diskZone is not null)
+            {
+                string conflict = DiskZoneConflict(diskName, diskZone, settings.Zone, settings.Region);
+                if (conflict is not null)
+                {
+                    throw new SwarmReadableErrorException(conflict);
+                }
+                zones = [diskZone];
+            }
+            else
+            {
+                zones = (await CandidateZonesAsync(machine.Value, cancel)).Take(1).ToList();
+            }
+        }
+        else
+        {
+            zones = await CandidateZonesAsync(machine.Value, cancel);
+        }
         if (zones.Count == 0)
         {
             throw new SwarmReadableErrorException($"No zone in {settings.Region} offers {machine.Value.GpuType}. Pick another region, or another machine type.");
         }
         await Api.EnsureFirewallAsync(FirewallRuleName, settings.SwarmUIPort, settings.AllowedSourceRanges, cancel);
+        if (useDisk)
+        {
+            await Api.EnsureDiskAsync(zones[0], diskName, settings.ModelDiskGb, cancel);
+        }
         string workerConfig = new CloudWorkerConfig(workerToken, settings.SwarmUIPort, null).Encode();
         foreach (string zone in zones)
         {
@@ -257,11 +322,43 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
                 Logs.Warning($"[Google Compute] {zone} has no free {machine.Value.GpuType} right now; trying the next zone.");
             }
         }
-        throw new SwarmReadableErrorException($"No zone in {settings.Region} had free {machine.Value.GpuType} capacity ({string.Join(", ", zones)}). Try again later, pick another region, or another machine type.");
+        if (useDisk)
+        {
+            throw new SwarmReadableErrorException($"The model disk '{diskName}' keeps new VMs in {zones[0]}, which has no free {machine.Value.GpuType} right now. Try again later, or use a different model disk (or none). The card never deletes this disk.");
+        }
+        throw new SwarmReadableErrorException($"No zone had free {machine.Value.GpuType} capacity: {string.Join(", ", zones)}. Try again later, pick another region, or another machine type.");
+    }
+
+    /// <summary>Why an existing model disk cannot be used with the card's Zone and Region, or null when it can. A disk attaches only to a VM in its own zone, so a Zone or Region that disagrees with the disk is refused rather than silently overridden.</summary>
+    /// <param name="diskName">Model disk name, for the message.</param>
+    /// <param name="diskZone">Zone the disk is in.</param>
+    /// <param name="zone">The card's Zone, or blank for any.</param>
+    /// <param name="region">The card's Region.</param>
+    internal static string DiskZoneConflict(string diskName, string diskZone, string zone, string region)
+    {
+        if (!string.IsNullOrWhiteSpace(zone) && zone != diskZone)
+        {
+            return $"The model disk '{diskName}' is in {diskZone}, and a disk can only attach to a VM in its own zone. Set Zone to {diskZone}, or leave it blank.";
+        }
+        if (!string.IsNullOrWhiteSpace(region) && !diskZone.StartsWith(region + "-", StringComparison.Ordinal))
+        {
+            return $"The model disk '{diskName}' is in {diskZone}, which is not in Region '{region}'. Set Region to match the disk, or use a new disk name.";
+        }
+        return null;
+    }
+
+    /// <summary>The zones a VM may be created in: the card's zone, or every zone in the region that offers the machine's GPU.</summary>
+    async Task<List<string>> CandidateZonesAsync(GoogleComputeApi.MachineSpec machine, CancellationToken cancel)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.Zone))
+        {
+            return new List<string> { settings.Zone };
+        }
+        return await Api.ZonesWithGpuAsync(settings.Region, machine.GpuType, cancel);
     }
 
     /// <summary>The instance resource body for a new GPU VM: the machine and its GPU, a boot disk from the Deep Learning VM image, an external IP, the boot script and its metadata, and the labels that let orphans be found.
-    /// Spot VMs are stopped (not deleted) when Google reclaims them, so they can be started again.</summary>
+    /// The model disk, when set, attaches as a second disk that is never deleted with the VM. Spot VMs are stopped (not deleted) when Google reclaims them, so they can be started again.</summary>
     /// <param name="s">The card's settings for this VM.</param>
     /// <param name="zone">Zone to create the VM in.</param>
     /// <param name="name">Instance name, already safe for Compute Engine.</param>
@@ -277,26 +374,39 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
             new JObject { ["key"] = GoogleStartupScript.ImageKey, ["value"] = s.Image },
             new JObject { ["key"] = GoogleStartupScript.PortKey, ["value"] = s.SwarmUIPort.ToString() },
             new JObject { ["key"] = GoogleStartupScript.ConfigKey, ["value"] = workerConfig });
+        JArray disks = new(new JObject
+        {
+            ["boot"] = true,
+            ["autoDelete"] = true,
+            ["initializeParams"] = new JObject
+            {
+                ["sourceImage"] = s.BootImage,
+                ["diskSizeGb"] = s.BootDiskGb.ToString(),
+                ["diskType"] = $"zones/{zone}/diskTypes/pd-balanced"
+            }
+        });
         if (!string.IsNullOrWhiteSpace(s.ModelBucket))
         {
             metadata.Add(new JObject { ["key"] = GoogleStartupScript.BucketKey, ["value"] = s.ModelBucket });
+        }
+        if (!string.IsNullOrWhiteSpace(s.ModelDiskName))
+        {
+            disks.Add(new JObject
+            {
+                ["source"] = $"zones/{zone}/disks/{s.ModelDiskName.Trim()}",
+                ["deviceName"] = GoogleStartupScript.ModelDeviceName,
+                ["boot"] = false,
+                ["autoDelete"] = false,
+                ["mode"] = "READ_WRITE"
+            });
+            metadata.Add(new JObject { ["key"] = GoogleStartupScript.ModelDiskKey, ["value"] = GoogleStartupScript.ModelDeviceName });
         }
         JObject body = new()
         {
             ["name"] = name,
             ["machineType"] = $"zones/{zone}/machineTypes/{s.MachineType}",
             ["scheduling"] = scheduling,
-            ["disks"] = new JArray(new JObject
-            {
-                ["boot"] = true,
-                ["autoDelete"] = true,
-                ["initializeParams"] = new JObject
-                {
-                    ["sourceImage"] = s.BootImage,
-                    ["diskSizeGb"] = s.BootDiskGb.ToString(),
-                    ["diskType"] = $"zones/{zone}/diskTypes/pd-balanced"
-                }
-            }),
+            ["disks"] = disks,
             ["networkInterfaces"] = new JArray(new JObject
             {
                 ["accessConfigs"] = new JArray(new JObject { ["name"] = "External NAT", ["type"] = "ONE_TO_ONE_NAT" })
@@ -346,6 +456,20 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
             UptimeSeconds = uptime,
             PublicUrl = (state == "running" && !string.IsNullOrWhiteSpace(ip)) ? $"http://{ip}:{swarmUIPort}" : null
         };
+    }
+
+    /// <summary>True for a VM that is stopped (Compute Engine reports a stopped VM as TERMINATED, and a suspended one as SUSPENDED).</summary>
+    /// <param name="state">Instance status as Compute Engine reports it, such as <c>TERMINATED</c>.</param>
+    internal static bool IsStopped(string state)
+    {
+        return state is "TERMINATED" or "STOPPED" or "SUSPENDED";
+    }
+
+    /// <summary>True when an existing VM should be reused rather than replaced. Any state counts: a stopped VM is started, not recreated, because a second VM with the same name cannot be created.</summary>
+    /// <param name="inst">Instance resource, or null when it does not exist.</param>
+    internal static bool CanReuse(JObject inst)
+    {
+        return inst is not null;
     }
 
     /// <summary>A readable name for a Compute accelerator type, such as <c>L4</c> for <c>nvidia-l4</c>.</summary>

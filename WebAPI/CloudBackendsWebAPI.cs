@@ -112,7 +112,8 @@ public static class CloudBackendsWebAPI
     static readonly OrphanSource[] OrphanSources =
     [
         new("runpod", "RunPod", "runpod_api", CloudBackends.PermUseRunPodPods, "RunPod GPU Pods", "pod", nameof(RunPodPodsBackend), key => new RunPodPodsProvider(key, new RunPodPodsBackend.Settings())),
-        new("vastai", "Vast.ai", "vastai_api", CloudBackends.PermUseVastAIInstances, "Vast.ai Instances", "instance", nameof(VastAIInstanceBackend), key => new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings()))
+        new("vastai", "Vast.ai", "vastai_api", CloudBackends.PermUseVastAIInstances, "Vast.ai Instances", "instance", nameof(VastAIInstanceBackend), key => new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings())),
+        new("google", "Google Cloud", "gcloud_api", CloudBackends.PermUseGoogleCompute, "Google Compute Engine", "instance", nameof(GoogleComputeBackend), key => new GoogleComputeProvider(key, new GoogleComputeBackend.Settings()))
     ];
 
     /// <summary>The user's instance backend under a card, spawned on their own API key if they have none yet. Accepts the card's ID or the instance backend's own ID.
@@ -780,7 +781,7 @@ public static class CloudBackendsWebAPI
         OrphanSource source = OrphanSources.FirstOrDefault(s => s.ID == provider);
         if (source is null)
         {
-            return Error($"Unknown provider '{provider}'. Use 'runpod' or 'vastai'.", "invalid_provider");
+            return Error($"Unknown provider '{provider}'. Use 'runpod', 'vastai' or 'google'.", "invalid_provider");
         }
         string key = CloudAccess.ApiKey(session.User, source.KeyType);
         if (string.IsNullOrEmpty(key) || !session.User.HasPermission(source.Permission))

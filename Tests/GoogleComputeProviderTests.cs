@@ -153,6 +153,64 @@ public class GoogleComputeProviderTests
     }
 
     [Test]
+    public void StoppedStatesAreRecognised()
+    {
+        Assert.That(GoogleComputeProvider.IsStopped("TERMINATED"), Is.True);
+        Assert.That(GoogleComputeProvider.IsStopped("STOPPED"), Is.True);
+        Assert.That(GoogleComputeProvider.IsStopped("SUSPENDED"), Is.True);
+        Assert.That(GoogleComputeProvider.IsStopped("RUNNING"), Is.False);
+        Assert.That(GoogleComputeProvider.IsStopped(null), Is.False);
+    }
+
+    [Test]
+    public void ModelDiskAttachesWithoutBeingDeletedWithTheVm()
+    {
+        GoogleComputeBackend.Settings s = new() { ModelDiskName = "swarmui-models-disk", ModelDiskGb = 200 };
+        JObject body = GoogleComputeProvider.BuildInstanceBody(s, "us-central1-a", "vm-one", "CONFIG", "sa@test-project.iam.gserviceaccount.com");
+        JObject disk = (JObject)body["disks"].First(d => d["deviceName"]?.ToString() == GoogleStartupScript.ModelDeviceName);
+        Assert.That(disk["source"]?.ToString(), Is.EqualTo("zones/us-central1-a/disks/swarmui-models-disk"));
+        Assert.That(disk["autoDelete"]?.ToObject<bool>(), Is.False);
+        Assert.That(disk["boot"]?.ToObject<bool>(), Is.False);
+        Assert.That(MetadataValue(body, GoogleStartupScript.ModelDiskKey), Is.EqualTo(GoogleStartupScript.ModelDeviceName));
+        Assert.That(body["disks"].Count(), Is.EqualTo(2), "boot disk plus model disk");
+    }
+
+    [Test]
+    public void ExistingDiskMustMatchZoneAndRegion()
+    {
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "", "us-central1"), Is.Null, "blank zone follows the disk");
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "us-central1-a", "us-central1"), Is.Null);
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "us-central1-b", "us-central1"), Does.Contain("own zone"));
+        Assert.That(GoogleComputeProvider.DiskZoneConflict("d", "us-central1-a", "", "europe-west4"), Does.Contain("not in Region"));
+    }
+
+    [Test]
+    public void NoModelDiskMeansOnlyTheBootDisk()
+    {
+        JObject body = GoogleComputeProvider.BuildInstanceBody(new GoogleComputeBackend.Settings(), "us-central1-a", "vm-one", "CONFIG", "sa@x");
+        Assert.That(body["disks"].Count(), Is.EqualTo(1));
+        Assert.That(MetadataValue(body, GoogleStartupScript.ModelDiskKey), Is.Null);
+    }
+
+    [Test]
+    public void BootScriptMountsAndSeedsTheModelDisk()
+    {
+        string script = GoogleStartupScript.Script;
+        Assert.That(script, Does.Contain(GoogleStartupScript.ModelDiskKey));
+        Assert.That(script, Does.Contain("/dev/disk/by-id/google-"));
+        Assert.That(script, Does.Contain("mkfs.ext4"));
+        Assert.That(script, Does.Contain(".seeded"));
+        Assert.That(script, Does.Contain("chown 10001:10001"));
+    }
+
+    [Test]
+    public void KeepRunningMapsEachInstanceSectionToItsBackendClass()
+    {
+        Assert.That(CloudBackendsBackend.BackendClassName(CloudBackendsBackend.ProviderByPrefix("GoogleCompute_")), Is.EqualTo(nameof(GoogleComputeBackend)));
+        Assert.That(CloudBackendsBackend.BackendClassName(CloudBackendsBackend.ProviderByPrefix("RunPodPods_")), Is.EqualTo("RunPodPodsBackend"));
+    }
+
+    [Test]
     public void MissingVmIsNullStatus()
     {
         Assert.That(GoogleComputeProvider.StatusFromInstance(null, 7801), Is.Null);
