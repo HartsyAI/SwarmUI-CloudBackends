@@ -432,7 +432,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstanceBackend.Setting
     }
 
     /// <summary>Waits until the address accepts a TCP connection, or refuses one (which still proves packets reach the container). False if it only timed out until <paramref name="until"/>.</summary>
-    internal static async Task<bool> WaitForPortAsync(string publicUrl, DateTime until, CancellationToken cancel)
+    internal static async Task<bool> WaitForPortAsync(string publicUrl, DateTime until, CancellationToken cancel, string logTag = "VastAI Instances")
     {
         Uri uri = new(publicUrl);
         while (true)
@@ -452,7 +452,7 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstanceBackend.Setting
                 }
                 catch (Exception ex) when (ex is SocketException || (ex is OperationCanceledException && !cancel.IsCancellationRequested))
                 {
-                    Logs.Verbose($"[VastAI Instances] {uri.Host}:{uri.Port} not reachable yet: {ex.Message}");
+                    Logs.Verbose($"[{logTag}] {uri.Host}:{uri.Port} not reachable yet: {ex.Message}");
                 }
             }
             if (DateTime.UtcNow >= until)

@@ -126,7 +126,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         }
         string url = live.PublicUrl;
         DateTime portUntil = Min(deadline, DateTime.UtcNow.AddSeconds(PortReachSeconds));
-        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel))
+        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel, "Google Compute"))
         {
             throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' is running at {url}, but nothing accepted a connection on port {settings.SwarmUIPort}. Check that the firewall rule '{FirewallRuleName}' allows your IP ({settings.AllowedSourceRanges}). The VM keeps billing until it is stopped; Stop Instance or the Max Runtime failsafe ends that.");
         }
