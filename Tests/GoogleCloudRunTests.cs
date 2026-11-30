@@ -68,6 +68,17 @@ public class GoogleCloudRunTests
     }
 
     [Test]
+    public void LongServiceNamesStayDistinct()
+    {
+        string prefix = new string('a', 60);
+        string one = GoogleCloudRunProvider.ServiceName(prefix + "-user-one");
+        string two = GoogleCloudRunProvider.ServiceName(prefix + "-user-two");
+        Assert.That(one.Length, Is.LessThanOrEqualTo(GoogleCloudRunProvider.MaxServiceNameLength));
+        Assert.That(two.Length, Is.LessThanOrEqualTo(GoogleCloudRunProvider.MaxServiceNameLength));
+        Assert.That(one, Is.Not.EqualTo(two));
+    }
+
+    [Test]
     public void RunningServiceProjectsItsUrlAndGpu()
     {
         JObject svc = JObject.Parse($$"""

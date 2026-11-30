@@ -207,12 +207,24 @@ public class GoogleCloudRunProvider(string apiKey, GoogleCloudRunBackend.Setting
     /// <param name="raw">Name to make safe.</param>
     internal static string ServiceName(string raw)
     {
-        string name = GoogleStartupScript.SafeName(raw);
-        if (name.Length > MaxServiceNameLength)
+        // Sanitize without SafeName's 63-character cap, so the hash covers the whole name.
+        string full = System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace((raw ?? "").ToLowerInvariant(), "[^a-z0-9-]", "-"), "-+", "-").Trim('-');
+        if (full.Length == 0)
         {
-            name = name[..MaxServiceNameLength].TrimEnd('-');
+            full = "swarmui-instance";
         }
-        return name;
+        if (!char.IsLetter(full[0]))
+        {
+            full = "swarmui-" + full;
+        }
+        if (full.Length <= MaxServiceNameLength)
+        {
+            return full;
+        }
+        // Too long: keep a readable prefix plus a short hash of the full name, so two long names that share a prefix still differ.
+        string name = full;
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
+        return name[..(MaxServiceNameLength - 9)].TrimEnd('-') + "-" + hash;
     }
 
     /// <summary>The Service resource for one GPU worker: a single instance with one GPU and the card's CPU and memory, the worker container, the models bucket when set, and the labels that let orphans be found.
