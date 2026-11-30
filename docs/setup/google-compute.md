@@ -27,6 +27,7 @@ Quota requests can be denied for new projects. If so, try a single region, or as
    - Compute Instance Admin (v1)
    - Compute Security Admin (creates the firewall rule)
    - Storage Object Viewer, on the model bucket, when you use one
+   - For the bucket dropdown to list your buckets, a role that can list buckets. Storage Admin (`roles/storage.admin`) works. It is broader than needed, and a narrower role will replace it once the live test confirms one. If the list stays empty, type the bucket name instead.
 3. Open the account, then **Keys, Add key, Create new key, JSON**. Download the file.
 
 Google blocks creating these keys in organizations created since May 2024 unless an admin exempts your project. A personal Google account is not affected.
