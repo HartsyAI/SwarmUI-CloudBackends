@@ -20,6 +20,7 @@ Use the service account from the Compute Engine guide, `swarmui-cloudbackends`, 
 - Cloud Run Admin (`roles/run.admin`)
 - Service Account User, on itself (the service runs as this account)
 - Storage Object Viewer, on the model bucket, when you use one
+- For the bucket dropdown to list your buckets, a role that can list buckets. Storage Admin (`roles/storage.admin`) works. It is broader than needed, and a narrower role will replace it once the live test confirms one. If the list stays empty, type the bucket name instead.
 
 Paste its JSON key into User Settings, API Keys, Google Cloud, as for Compute Engine.
 

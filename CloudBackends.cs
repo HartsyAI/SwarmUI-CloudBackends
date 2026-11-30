@@ -63,7 +63,7 @@ public class CloudBackends : Extension
         RegisterApiKey("vastai_api", "Vast.ai", "https://cloud.vast.ai/manage-keys/",
             "Enter your Vast.ai API key. Create one in <a href='https://cloud.vast.ai/manage-keys/' target='_blank'>Vast.ai Keys, API Keys</a>. Used for both Serverless and Instance backends.");
         RegisterApiKey("gcloud_api", "Google Cloud", "https://console.cloud.google.com/iam-admin/serviceaccounts",
-            "Paste the whole service account JSON key file. Create one in <a href='https://console.cloud.google.com/iam-admin/serviceaccounts' target='_blank'>Google Cloud, IAM, Service Accounts</a>, then Keys, Add key, JSON. Used for Google Compute Engine GPU VMs.");
+            "Paste the whole service account JSON key file. Create one in <a href='https://console.cloud.google.com/iam-admin/serviceaccounts' target='_blank'>Google Cloud, IAM, Service Accounts</a>, then Keys, Add key, JSON. Used for Google Compute Engine GPU VMs and Google Cloud Run GPU services.");
         RegisterModelProvider<RunPodServerlessBackend>("runpod_serverless");
         RegisterModelProvider<VastAIBackend>("vastai_serverless");
         RegisterPerUserProvisioning();

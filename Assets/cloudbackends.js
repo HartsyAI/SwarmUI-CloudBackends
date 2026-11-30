@@ -53,6 +53,7 @@ class CloudBackendsHelper {
         this.conditions = [
             { field: 'RunPodPods_WorkerToken', on: 'RunPodPods_PodId', whenSet: false, effect: 'hide' },
             { field: 'VastAIInstance_WorkerToken', on: 'VastAIInstance_InstanceId', whenSet: false, effect: 'hide' },
+            { field: 'GoogleCompute_WorkerToken', on: 'GoogleCompute_InstanceId', whenSet: false, effect: 'hide' },
             { field: 'RunPodPods_DataCenterId', on: 'RunPodPods_NetworkVolumeId', whenSet: true, effect: 'dim' },
             { field: 'RunPodPods_ImageName', on: 'RunPodPods_TemplateId', whenSet: true, effect: 'dim' },
             { field: 'VastAIInstance_Image', on: 'VastAIInstance_TemplateHashId', whenSet: true, effect: 'dim' }
@@ -105,7 +106,8 @@ class CloudBackendsHelper {
             this.refreshOptions(`runpod:${cloudType}`, 'CloudListRunPodOptions', { 'cloud_type': cloudType });
         }
         this.refreshOptions('vast', 'VastAIListInstanceOptions', {});
-        this.refreshOptions('google', 'GoogleListComputeOptions', {});
+        this.refreshOptions('google', 'GoogleListComputeOptions', { 'region': '' });
+        this.refreshOptions('googlerun', 'GoogleListCloudRunOptions', {});
         for (let prefix of ['RunPodServerless_', 'VastAI_']) {
             this.refreshOptions(`endpoints:${prefix}`, 'CloudListEndpoints', { 'provider': prefix });
         }
@@ -264,10 +266,6 @@ class CloudBackendsHelper {
                 v => v.id,
                 v => `${v.name || v.id} · ${v.size_gb || '?'}GB`);
         }
-        choices['GoogleCloudRun_GpuType'] = {
-            values: ['nvidia-l4', 'nvidia-rtx-pro-6000'],
-            names: ['NVIDIA L4 (24 GB)', 'NVIDIA RTX PRO 6000 (96 GB)']
-        };
         let google = this.optionsFor('google', backendId);
         if (google) {
             let machines = google.machines || [];
@@ -275,6 +273,40 @@ class CloudBackendsHelper {
                 values: machines.map(m => m.machine_type),
                 names: machines.map(m => `${m.machine_type} · ${(m.gpu_type || '').replace('nvidia-', '').toUpperCase()} x${m.gpu_count} · ${m.vram_gb}GB`)
             };
+            let machineValue = document.getElementById(`setting_${backendId}_GoogleCompute_MachineType`)?.value || 'g2-standard-8';
+            let picked = machines.find(m => m.machine_type == machineValue) || machines[0];
+            let pickedZones = (picked?.zones || []).slice().sort();
+            let regions = [...new Set(pickedZones.map(z => z.substring(0, z.lastIndexOf('-'))))];
+            if (regions.length > 0) {
+                choices['GoogleCompute_Region'] = { values: regions, names: regions };
+            }
+            let regionValue = document.getElementById(`setting_${backendId}_GoogleCompute_Region`)?.value || 'us-central1';
+            let zones = pickedZones.filter(z => z.startsWith(`${regionValue}-`));
+            choices['GoogleCompute_Zone'] = this.withBlank(zones, '(any zone with the GPU)', z => z, z => z);
+            choices['GoogleCompute_InstanceId'] = this.withBlank(google.instances, '(create one for me)',
+                i => i.id,
+                i => `${i.name} · ${i.zone} · ${i.status || '?'}`);
+            let disks = google.disks || [];
+            let diskValues = [''].concat(disks.map(d => d.name));
+            let diskLabels = ['(no model disk)'].concat(disks.map(d => `${d.name} · ${d.zone} · ${d.size_gb || '?'} GB`));
+            if (!disks.some(d => d.name == 'swarmui-models')) {
+                diskValues.push('swarmui-models');
+                diskLabels.push('swarmui-models · new, created on first Start');
+            }
+            choices['GoogleCompute_ModelDiskName'] = { values: diskValues, names: diskLabels };
+            let buckets = google.buckets || [];
+            if (buckets.length > 0) {
+                let bucketChoice = { values: [''].concat(buckets), names: ['(none)'].concat(buckets) };
+                choices['GoogleCompute_ModelBucket'] = bucketChoice;
+                choices['GoogleCloudRun_ModelBucket'] = bucketChoice;
+            }
+        }
+        let run = this.optionsFor('googlerun', backendId);
+        if (run) {
+            let regions = run.regions || [];
+            choices['GoogleCloudRun_Region'] = { values: regions, names: regions };
+            let gpus = run.gpu_types || [];
+            choices['GoogleCloudRun_GpuType'] = { values: gpus.map(g => g.value), names: gpus.map(g => g.label) };
         }
         for (let prefix of ['RunPodServerless_', 'VastAI_']) {
             let endpoints = this.accountOptions[`endpoints:${prefix}`]?.endpoints;

@@ -142,90 +142,94 @@ public class CloudBackendsBackend : AbstractT2IBackend
         [ConfigComment("How long to wait for the instance to boot and SwarmUI on it to answer.\nRaise it if the first start of a large image times out.")]
         public int VastAIInstance_StartupTimeoutSec = 900;
 
-        [ConfigComment("Turn Google Compute Engine GPU VMs on or off.")]
+        [ConfigComment("Turns Google Compute Engine GPU VMs on or off for this card.\nOff hides this section's Start and Stop buttons. Turning it off, or saving the card, stops any VM this card is running: the VM is deleted if Delete On Stop is on.")]
         public bool GoogleCompute_Enabled = false;
-        [SuggestionPlaceholder(Text = "leave blank to create one")]
-        [ConfigComment("Which VM to use, as zone/name.\nLeave blank and Start creates one, and finds it again next time.\nOr name a VM you made yourself (it must run the Hartsy worker, see Worker Token).")]
+        [SuggestionPlaceholder(Text = "(create one for me)")]
+        [ConfigComment("Which VM this card uses.\n'(create one for me)' creates a VM the first time you press Start, then reuses it.\nThe list shows the VMs in your project that this extension made. To use a VM you made yourself, it must run the Hartsy worker, and you need its Worker Token.")]
         public string GoogleCompute_InstanceId = "";
-        [ConfigComment("Only for a VM you made yourself (shown once you pick one under Instance): the worker token in its worker config.\nThe card makes its own token for VMs it creates. Hidden once saved.")]
+        [ConfigComment("The worker's access token. Only needed when you pick a VM you made yourself. The card makes its own token for VMs it creates.\nHidden unless a VM is picked.")]
         [ValueIsSecret]
         public string GoogleCompute_WorkerToken = "";
-        [ConfigComment("What Stop Instance does.\nOn: deletes a VM the card created, with its boot disk, so nothing bills. Keep models in a bucket.\nOff: stops it. The boot disk keeps billing while it is stopped, and the VM can start again.")]
+        [ConfigComment("What Stop Instance does with a VM this card created.\nOn: deletes the VM and its boot disk, so nothing keeps billing. Models in a bucket or model disk are kept.\nOff: stops the VM. Its boot disk keeps a small storage charge, and Start resumes it.\nA VM you picked yourself is only ever stopped.")]
         public bool GoogleCompute_DeleteOnStop = true;
         [SuggestionPlaceholder(Text = "pick an image, or type your own")]
-        [ConfigComment("The Docker image the VM runs. Use the Hartsy worker, HartsyInference.")]
+        [ConfigComment("The Docker image the VM runs as its worker. The default is the Hartsy worker, HartsyInference.\nApplies when a VM is created. An existing VM keeps the image it was made with.")]
         public string GoogleCompute_Image = CloudBackendTypes.DefaultGoogleImage;
-        [ConfigComment("Region to create the VM in, for example us-central1.")]
+        [SuggestionPlaceholder(Text = "pick a region")]
+        [ConfigComment("Region where new VMs are created. Only regions that have the chosen machine's GPU are listed.\nAn existing VM stays in the region it was created in.")]
         public string GoogleCompute_Region = "us-central1";
-        [SuggestionPlaceholder(Text = "leave blank for any zone with the GPU")]
-        [ConfigComment("Zone to create the VM in. Blank tries each zone in the region that has the GPU, until one has free capacity.")]
+        [SuggestionPlaceholder(Text = "any zone with the GPU")]
+        [ConfigComment("Zone where new VMs are created.\n'(any zone with the GPU)' tries each zone in the region until one has free capacity. Picking a zone pins new VMs to it.\nAn existing VM and the model disk stay in their own zone.")]
         public string GoogleCompute_Zone = "";
-        [SuggestionPlaceholder(Text = "pick a machine, or type one")]
-        [ConfigComment("The GPU machine to rent. g2-standard-8 has one NVIDIA L4 (24 GB). g4-standard-48 has one RTX PRO 6000 (96 GB).")]
+        [SuggestionPlaceholder(Text = "pick a machine")]
+        [ConfigComment("The GPU machine new VMs are created with.\ng2-standard-8: one NVIDIA L4 (24 GB). g4-standard-48: one RTX PRO 6000 (96 GB). a2-highgpu-1g: one A100 (40 GB). a2-ultragpu-1g: one A100 (80 GB).\nAn existing VM keeps the machine type it was made with.")]
         public string GoogleCompute_MachineType = "g2-standard-8";
-        [ConfigComment("Use a Spot VM: much cheaper, but Google can reclaim it at any time, which stops it. A Spot VM stopped by Google can be started again.")]
+        [ConfigComment("Runs new VMs as Spot VMs: much cheaper, but Google can stop them at any time to reclaim capacity.\nA reclaimed VM shows as stopped, and Start Instance resumes it. Off gives a standard VM, which is not reclaimed.")]
         public bool GoogleCompute_Spot = false;
-        [ManualSettingsOptions(Vals = ["50", "100", "200"], ManualNames = ["50 GB", "100 GB", "200 GB"])]
-        [ConfigComment("Size of the VM's boot disk. It holds the worker image, so it must be well above the image size. It is deleted with the VM.")]
+        [ManualSettingsOptions(Vals = ["50", "100", "200", "500"], ManualNames = ["50 GB", "100 GB", "200 GB", "500 GB"])]
+        [ConfigComment("Size of the boot disk, which holds the operating system and the worker image.\nIt is deleted with the VM. Pick more only if the image does not fit.")]
         public int GoogleCompute_BootDiskGb = 100;
-        [SuggestionPlaceholder(Text = "Cloud Storage bucket name")]
-        [ConfigComment("A Cloud Storage bucket with your models, mounted read-only on the VM.\nBlank uses the models inside the worker image instead.")]
+        [SuggestionPlaceholder(Text = "bucket name, or leave blank")]
+        [ConfigComment("Optional Cloud Storage bucket with your models, mounted read-only at /mnt/models on the VM. Pick one from your project; '(none)' uses the models inside the worker image.\nIf the list is empty, the service account cannot list buckets. Type the bucket name instead, and give the account a role that can list buckets (see the setup guide).")]
         public string GoogleCompute_ModelBucket = "";
-        [ConfigComment("Which source addresses may reach the worker port, as CIDR ranges.\nThe worker token travels over plain HTTP for now, so narrow this to your own address, such as 203.0.113.7/32, when you can.")]
+        [SuggestionPlaceholder(Text = "leave blank for none")]
+        [ConfigComment("Persistent disk that holds the models. Pick an existing disk to attach it, or 'swarmui-models' to have the card create one on the first Start.\nThe card never deletes this disk. A disk pins new VMs to its zone, so an existing VM stays where it is. '(no model disk)' is the default.")]
+        public string GoogleCompute_ModelDiskName = "";
+        [ConfigComment("Which source addresses may reach the worker port, as CIDR ranges. 0.0.0.0/0 means anyone.\nThe worker token travels over plain HTTP for now, so narrow this to your own address, such as 203.0.113.7/32, when you can.\nApplied on every Start, so a change takes effect on the next Start.")]
         public string GoogleCompute_AllowedSourceRanges = "0.0.0.0/0";
         [ManualSettingsOptions(Vals = ["0", "30", "60", "120", "240", "480", "720", "1440"], ManualNames = ["Off", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours"])]
-        [ConfigComment("Safety stop: stops the VM after it has run this long, in case you forget it.")]
+        [ConfigComment("Safety stop: after the VM has been running this long, the failsafe runs Stop Instance, so it deletes the VM if Delete On Stop is on.\nOff disables it.")]
         public int GoogleCompute_MaxRuntimeMinutes = 240;
-        [ManualSettingsOptions(Vals = ["0", "1", "2", "5", "10", "20", "50", "100"], ManualNames = ["Off", "$1", "$2", "$5", "$10", "$20", "$50", "$100"])]
-        [ConfigComment("Safety stop by cost. It needs prices, which are not read yet, so it does nothing until they are.")]
-        public double GoogleCompute_MaxSpendUsd = 0;
-        [ConfigComment("The port SwarmUI's worker listens on inside the VM. The firewall rule opens it.\nChange it only for a custom image that listens elsewhere.")]
+        [ConfigComment("The disk image new VMs boot from. The default is Google's Deep Learning VM image with the NVIDIA 580 driver, which the worker needs.\nChange it only to another image with a driver 580 or newer. Applies when a VM is created.")]
+        public string GoogleCompute_BootImage = "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580";
+        [ConfigComment("The port the worker listens on inside the VM. The firewall opens this port.\nChange it only for a custom image that listens elsewhere.")]
         public int GoogleCompute_SwarmUIPort = 7801;
         [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
-        [ConfigComment("How long to wait for the VM to boot and the worker to answer. The first boot pulls the image, so allow several minutes.")]
+        [ConfigComment("How long Start waits for the VM to boot and the worker to answer. The first boot pulls the image, so leave several minutes.")]
         public int GoogleCompute_StartupTimeoutSec = 900;
-        [ConfigComment("Leave the VM running when SwarmUI shuts down, and reattach it on the next start. Off stops it on shutdown, as any other shutdown does.")]
+        [ConfigComment("When SwarmUI shuts down: On leaves the VM running, so it keeps billing, and reattaches it on the next start.\nOff stops the VM on shutdown (or deletes it, if Delete On Stop is on).")]
         public bool GoogleCompute_KeepRunningOnShutdown = false;
-        [SuggestionPlaceholder(Text = "leave blank for no model disk")]
-        [ConfigComment("A persistent disk that holds the models. It survives the VM being deleted.\nCreated on first start, in one zone, which pins the VM to that zone. The first start copies the models from the bucket above, when one is set.")]
-        public string GoogleCompute_ModelDiskName = "";
         [ManualSettingsOptions(Vals = ["200", "500", "1000"], ManualNames = ["200 GB", "500 GB", "1 TB"])]
-        [ConfigComment("Size of the model disk when it is created. Grow it later in the Google Cloud console.")]
+        [ConfigComment("Size used when the model disk is created. It does not resize a disk that already exists; resize that in the Google Cloud console.")]
         public int GoogleCompute_ModelDiskGb = 200;
-        [ConfigComment("The VM's boot disk image. Keep the default Deep Learning VM image, which ships the NVIDIA 580 driver.")]
-        public string GoogleCompute_BootImage = "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580";
+        [ManualSettingsOptions(Vals = ["0", "1", "2", "5", "10", "20", "50", "100"], ManualNames = ["Off", "$1", "$2", "$5", "$10", "$20", "$50", "$100"])]
+        [ConfigComment("Safety stop by cost. Not active yet: Google prices are not read, so this does nothing. Leave it Off.")]
+        public double GoogleCompute_MaxSpendUsd = 0;
 
-        [ConfigComment("Turn Google Cloud Run GPU services on or off.")]
+        [ConfigComment("Turns Google Cloud Run GPU services on or off for this card.\nOff hides this section's Start and Stop buttons. Turning it off, or saving the card, deletes a service this card is running.")]
         public bool GoogleCloudRun_Enabled = false;
         [SuggestionPlaceholder(Text = "pick an image, or type your own")]
-        [ConfigComment("The Docker image the service runs. Use the Hartsy worker, HartsyInference.")]
+        [ConfigComment("The Docker image the service runs as its worker. The default is the Hartsy worker, HartsyInference.\nApplies when a service is created.")]
         public string GoogleCloudRun_Image = CloudBackendTypes.DefaultGoogleImage;
-        [ConfigComment("Region for the service, for example us-central1. Cloud Run GPUs are offered in a few regions only.")]
+        [SuggestionPlaceholder(Text = "pick a region")]
+        [ConfigComment("Region where the service runs. Cloud Run GPUs are offered only in the regions listed.\nA change applies the next time the service is created, which is the next Start after a Stop.")]
         public string GoogleCloudRun_Region = "us-central1";
         [SuggestionPlaceholder(Text = "pick a GPU")]
-        [ConfigComment("The GPU the service runs on.\nNVIDIA L4 (24 GB) is the cheaper choice. RTX PRO 6000 (96 GB) needs at least 20 vCPU and 80 GB memory.")]
+        [ConfigComment("The GPU the service runs on.\nNVIDIA L4 (24 GB) is the cheaper choice. RTX PRO 6000 (96 GB) needs at least 20 vCPU and 80 GB of memory.\nApplies the next time the service is created, which is the next Start after a Stop.")]
         public string GoogleCloudRun_GpuType = "nvidia-l4";
-        [ConfigComment("vCPUs for the service. The minimum is 4 for an L4 and 20 for an RTX PRO 6000.")]
+        [ManualSettingsOptions(Vals = ["4", "8", "20", "44"], ManualNames = ["4 vCPU", "8 vCPU", "20 vCPU", "44 vCPU"])]
+        [ConfigComment("vCPUs for the service. The minimum is 4 for an L4 and 20 for an RTX PRO 6000.\nMore costs more, and helps only if the worker is limited by CPU.")]
         public int GoogleCloudRun_Cpu = 8;
-        [ConfigComment("Memory for the service, in GB. The minimum is 16 for an L4 and 80 for an RTX PRO 6000.")]
+        [ManualSettingsOptions(Vals = ["16", "32", "80", "176"], ManualNames = ["16 GB", "32 GB", "80 GB", "176 GB"])]
+        [ConfigComment("Memory for the service. The minimum is 16 GB for an L4 and 80 GB for an RTX PRO 6000.")]
         public int GoogleCloudRun_MemoryGi = 32;
-        [SuggestionPlaceholder(Text = "Cloud Storage bucket name")]
-        [ConfigComment("A Cloud Storage bucket with your models, mounted read-only at /models.\nThe bucket's root must hold the Models folder contents. Blank uses the models inside the worker image.")]
+        [SuggestionPlaceholder(Text = "bucket name, or leave blank")]
+        [ConfigComment("Optional Cloud Storage bucket with your models, mounted read-only at /models. Its root must hold the contents of the Models folder. Pick one from your project; '(none)' uses the models inside the worker image.\nIf the list is empty, the service account cannot list buckets. Type the bucket name instead, and give the account a role that can list buckets (see the setup guide).")]
         public string GoogleCloudRun_ModelBucket = "";
-        [ConfigComment("Keeps the GPU available across a zone failure. Off is cheaper, and its quota is easier to get.")]
+        [ConfigComment("Off (the default) is cheaper, and its quota is granted more easily, but the GPU may be unavailable if its zone fails.\nOn keeps the GPU available across a zone failure, at a higher cost.")]
         public bool GoogleCloudRun_ZonalRedundancy = false;
-        [ConfigComment("The port SwarmUI's worker listens on inside the service.\nChange it only for a custom image that listens elsewhere.")]
+        [ConfigComment("The port the worker listens on inside the service.\nChange it only for a custom image that listens elsewhere.")]
         public int GoogleCloudRun_SwarmUIPort = 7801;
-        [ConfigComment("Leave the service running when SwarmUI shuts down, and reattach it on the next start.")]
+        [ConfigComment("When SwarmUI shuts down: On leaves the service running, so it keeps billing, and reattaches it on the next start.\nOff deletes the service on shutdown.")]
         public bool GoogleCloudRun_KeepRunningOnShutdown = false;
         [ManualSettingsOptions(Vals = ["0", "30", "60", "120", "240", "480", "720", "1440"], ManualNames = ["Off", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours"])]
-        [ConfigComment("Safety stop: deletes the service after it has run this long, in case you forget it.")]
+        [ConfigComment("Safety stop: after the service has been running this long, the failsafe runs Stop Service, which deletes the service.\nOff disables it.")]
         public int GoogleCloudRun_MaxRuntimeMinutes = 240;
         [ManualSettingsOptions(Vals = ["0", "1", "2", "5", "10", "20", "50", "100"], ManualNames = ["Off", "$1", "$2", "$5", "$10", "$20", "$50", "$100"])]
-        [ConfigComment("Safety stop by cost. It needs prices, which are not read yet, so it does nothing until they are.")]
+        [ConfigComment("Safety stop by cost. Not active yet: Google prices are not read, so this does nothing. Leave it Off.")]
         public double GoogleCloudRun_MaxSpendUsd = 0;
         [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
-        [ConfigComment("How long to wait for the service to start and the worker to answer. The first start pulls the image, so allow several minutes.")]
+        [ConfigComment("How long Start waits for the service to start and the worker to answer. The first start pulls the image, so leave several minutes.")]
         public int GoogleCloudRun_StartupTimeoutSec = 900;
     }
 
@@ -236,8 +240,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodPods_TemplateId", "RunPodPods_GpuCount", "RunPodPods_VolumeGb", "RunPodPods_VolumeMountPath", "RunPodPods_SwarmUIPort", "RunPodPods_StartupTimeoutSec", "RunPodPods_KeepRunningOnShutdown",
         "VastAI_StartupTimeoutSec",
         "VastAIInstance_TemplateHashId", "VastAIInstance_VolumeMountPath", "VastAIInstance_SwarmUIPort", "VastAIInstance_StartupTimeoutSec",
-        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec", "GoogleCompute_KeepRunningOnShutdown", "GoogleCompute_ModelDiskGb",
-        "GoogleCloudRun_ZonalRedundancy", "GoogleCloudRun_SwarmUIPort", "GoogleCloudRun_StartupTimeoutSec", "GoogleCloudRun_KeepRunningOnShutdown"
+        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec", "GoogleCompute_KeepRunningOnShutdown", "GoogleCompute_ModelDiskGb", "GoogleCompute_MaxSpendUsd",
+        "GoogleCloudRun_SwarmUIPort", "GoogleCloudRun_StartupTimeoutSec", "GoogleCloudRun_KeepRunningOnShutdown", "GoogleCloudRun_MaxSpendUsd"
     ];
 
     /// <summary>This backend's settings.</summary>

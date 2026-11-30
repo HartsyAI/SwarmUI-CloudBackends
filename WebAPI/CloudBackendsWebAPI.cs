@@ -42,6 +42,7 @@ public static class CloudBackendsWebAPI
         API.RegisterAPICall(GoogleComputeStartInstanceWS, true, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(GoogleComputeStopInstance, true, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(GoogleComputeGetInstanceStatus, false, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleListCloudRunOptions, false, CloudBackends.PermUseGoogleCloudRun);
         API.RegisterAPICall(GoogleCloudRunStartInstance, true, CloudBackends.PermUseGoogleCloudRun);
         API.RegisterAPICall(GoogleCloudRunStartInstanceWS, true, CloudBackends.PermUseGoogleCloudRun);
         API.RegisterAPICall(GoogleCloudRunStopInstance, true, CloudBackends.PermUseGoogleCloudRun);
@@ -544,6 +545,23 @@ public static class CloudBackendsWebAPI
         return InstanceStatusImpl<GoogleCloudRunBackend>(session, backend_id, force_refresh, CloudBackendsBackend.ProviderByPrefix("GoogleCloudRun_"));
     }
 
+    [API.APIDescription("Lists the choices for the Google Cloud Run GPU dropdowns: the regions where Cloud Run offers GPUs, and the GPU types with the least vCPU and memory each one needs.",
+        """
+            "regions": ["us-central1", "europe-west4"],
+            "gpu_types": [{"value": "nvidia-l4", "label": "NVIDIA L4 (24 GB)", "min_cpu": 4, "min_memory_gb": 16}]
+        """)]
+    public static Task<JObject> GoogleListCloudRunOptions(Session session)
+    {
+        JArray regions = new(GoogleCloudRunProvider.GpuRegions);
+        JArray gpuTypes = [];
+        foreach ((string gpuType, int minCpu, int minMemoryGi) in GoogleCloudRunBackend.GpuTypes)
+        {
+            string label = gpuType == "nvidia-l4" ? "NVIDIA L4 (24 GB)" : "NVIDIA RTX PRO 6000 (96 GB)";
+            gpuTypes.Add(new JObject { ["value"] = gpuType, ["label"] = label, ["min_cpu"] = minCpu, ["min_memory_gb"] = minMemoryGi });
+        }
+        return Task.FromResult(new JObject { ["regions"] = regions, ["gpu_types"] = gpuTypes });
+    }
+
     [API.APIDescription("Lists what the user's Google Cloud project can use for Compute Engine GPU VMs in one region, for the card's dropdowns: GPU zones, the curated GPU machine types with the zones that offer their GPU, and GPU quotas.",
         """
             "project_id": "my-project", "region": "us-central1",
@@ -556,7 +574,19 @@ public static class CloudBackendsWebAPI
         string json = CloudAccess.ApiKey(session.User, "gcloud_api");
         if (string.IsNullOrEmpty(json))
         {
-            return Error("No Google Cloud key set. Paste the service account JSON key in User Settings, API Keys, Google Cloud, then reopen this form.", "no_api_key");
+            // Without a key the machine list is still known, so its dropdown works; regions, zones and VMs need the key.
+            return new JObject
+            {
+                ["project_id"] = "",
+                ["region"] = region,
+                ["accelerators"] = new JArray(),
+                ["machines"] = GoogleComputeApi.MachinesFor(new JArray()),
+                ["quotas"] = new JArray(),
+                ["instances"] = new JArray(),
+                ["disks"] = new JArray(),
+                ["buckets"] = new JArray(),
+                ["no_api_key"] = true
+            };
         }
         GoogleCredentials credentials = GoogleCredentials.Parse(json);
         GoogleTokenSource tokens = new(credentials, CloudApiClient.Http);

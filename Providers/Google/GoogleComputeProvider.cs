@@ -73,6 +73,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
     public async Task<CloudInstanceInfo> StartInstanceAsync(int maxWaitSeconds, CancellationToken cancel = default)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(maxWaitSeconds);
+        await Api.EnsureFirewallAsync(FirewallRuleName, settings.SwarmUIPort, settings.AllowedSourceRanges, cancel);
         (string zone, string name) = await ResolveAsync(cancel);
         JObject inst = await Api.GetInstanceAsync(zone, name, cancel)
             ?? throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' disappeared while starting.");
@@ -302,7 +303,6 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
         {
             throw new SwarmReadableErrorException($"No zone in {settings.Region} offers {machine.Value.GpuType}. Pick another region, or another machine type.");
         }
-        await Api.EnsureFirewallAsync(FirewallRuleName, settings.SwarmUIPort, settings.AllowedSourceRanges, cancel);
         if (useDisk)
         {
             await Api.EnsureDiskAsync(zones[0], diskName, settings.ModelDiskGb, cancel);

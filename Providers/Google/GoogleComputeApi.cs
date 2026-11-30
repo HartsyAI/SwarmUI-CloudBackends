@@ -42,6 +42,9 @@ public class GoogleComputeApi
     /// <summary>Client that adds the bearer token and maps Google's errors.</summary>
     readonly CloudApiClient Api;
 
+    /// <summary>Client for the Cloud Storage JSON API, used to list the project's buckets.</summary>
+    readonly CloudApiClient Storage;
+
     /// <summary>Creates a client for the service account in a key file, with its own token source.</summary>
     /// <param name="apiKey">The service account JSON key, as the user pasted it.</param>
     public static GoogleComputeApi Create(string apiKey)
@@ -57,6 +60,7 @@ public class GoogleComputeApi
     {
         ProjectId = credentials.ProjectId;
         Api = new CloudApiClient("Google Compute", ApiBase + credentials.ProjectId, "", MapError, tokens.GetAccessTokenAsync);
+        Storage = new CloudApiClient("Google Storage", "https://storage.googleapis.com/storage/v1/", "", MapError, tokens.GetAccessTokenAsync);
     }
 
     /// <summary>Lists GPU zones, GPU machine types and GPU quotas for one region, for the card's dropdowns. The accelerator list is required. The region and project quota reads are optional: a failure is logged and the rest still loads.</summary>
@@ -64,21 +68,38 @@ public class GoogleComputeApi
     /// <param name="cancel">Cancels the requests.</param>
     public async Task<JObject> ListOptionsAsync(string region, CancellationToken cancel = default)
     {
-        if (!IsValidRegion(region))
+        if (!string.IsNullOrEmpty(region) && !IsValidRegion(region))
         {
             throw new SwarmReadableErrorException($"'{region}' is not a Google Cloud region. Use a name such as us-central1.");
         }
         JToken aggregated = await Api.ApiAsync(HttpMethod.Get, "/aggregated/acceleratorTypes", null, cancel);
-        JToken regionInfo = await OptionalAsync(() => Api.ApiAsync(HttpMethod.Get, $"/regions/{region}", null, cancel), "region quotas");
+        JToken regionInfo = string.IsNullOrEmpty(region) ? null : await OptionalAsync(() => Api.ApiAsync(HttpMethod.Get, $"/regions/{region}", null, cancel), "region quotas");
         JToken project = await OptionalAsync(() => Api.ApiAsync(HttpMethod.Get, "", null, cancel), "project quotas");
         JArray accelerators = ParseAccelerators(aggregated as JObject, region);
+        JArray instances = [];
+        try
+        {
+            foreach (JObject inst in await ListManagedInstancesAsync(cancel))
+            {
+                string zone = GoogleComputeProvider.LastSegment(inst["zone"]?.ToString());
+                string name = inst["name"]?.ToString() ?? "";
+                instances.Add(new JObject { ["id"] = $"{zone}/{name}", ["name"] = name, ["zone"] = zone, ["status"] = inst["status"]?.ToString() });
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logs.Warning($"[Google Compute] Could not list your VMs: {ex.Message}");
+        }
         return new JObject
         {
             ["project_id"] = ProjectId,
             ["region"] = region,
             ["accelerators"] = accelerators,
             ["machines"] = MachinesFor(accelerators),
-            ["quotas"] = ParseGpuQuotas(regionInfo, project)
+            ["quotas"] = ParseGpuQuotas(regionInfo, project),
+            ["instances"] = instances,
+            ["disks"] = await ListDisksAsync(cancel),
+            ["buckets"] = await ListBucketNamesAsync(cancel)
         };
     }
 
@@ -224,6 +245,60 @@ public class GoogleComputeApi
         };
         JToken op = await Api.ApiAsync(HttpMethod.Post, $"/zones/{zone}/disks", body, cancel);
         await WaitForOperationAsync($"/zones/{zone}", op as JObject, cancel);
+    }
+
+    /// <summary>The project's disks, for the model disk dropdown. Empty when the list cannot be read, which leaves the field as plain text.</summary>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<JArray> ListDisksAsync(CancellationToken cancel = default)
+    {
+        JArray disks = [];
+        try
+        {
+            JToken resp = await Api.ApiAsync(HttpMethod.Get, "/aggregated/disks", null, cancel);
+            if (resp?["items"] is JObject items)
+            {
+                foreach (KeyValuePair<string, JToken> scope in items)
+                {
+                    if (scope.Value?["disks"] is not JArray found)
+                    {
+                        continue;
+                    }
+                    string zone = GoogleComputeProvider.LastSegment(scope.Key);
+                    foreach (JObject disk in found.OfType<JObject>())
+                    {
+                        disks.Add(new JObject { ["name"] = disk["name"]?.ToString(), ["zone"] = zone, ["size_gb"] = disk["sizeGb"]?.ToString() });
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logs.Warning($"[Google Compute] Could not list your disks: {ex.Message}");
+        }
+        return disks;
+    }
+
+    /// <summary>Names of the project's Cloud Storage buckets, for the model bucket dropdown. Empty when the service account may not list buckets, which leaves the field as plain text.</summary>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<JArray> ListBucketNamesAsync(CancellationToken cancel = default)
+    {
+        JArray names = [];
+        try
+        {
+            JToken resp = await Storage.ApiAsync(HttpMethod.Get, $"b?project={Uri.EscapeDataString(ProjectId)}&maxResults=1000", null, cancel);
+            if (resp?["items"] is JArray items)
+            {
+                foreach (JObject bucket in items.OfType<JObject>())
+                {
+                    names.Add(bucket["name"]?.ToString());
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logs.Warning($"[Google Storage] Could not list your buckets (the service account needs a role that can list buckets): {ex.Message}");
+        }
+        return names;
     }
 
     /// <summary>The zone a named disk lives in, or null when no disk of that name exists in the project.</summary>
@@ -383,7 +458,7 @@ public class GoogleComputeApi
         foreach (KeyValuePair<string, JToken> scope in items)
         {
             string zone = scope.Key.StartsWith("zones/", StringComparison.Ordinal) ? scope.Key["zones/".Length..] : scope.Key;
-            if (!zone.StartsWith(region + "-", StringComparison.Ordinal) || scope.Value?["acceleratorTypes"] is not JArray types)
+            if ((!string.IsNullOrEmpty(region) && !zone.StartsWith(region + "-", StringComparison.Ordinal)) || scope.Value?["acceleratorTypes"] is not JArray types)
             {
                 continue;
             }

@@ -1,6 +1,6 @@
 # SwarmUI Cloud Backends
 
-Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod and Vast.ai. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. You pay only while a GPU is working for you.
+Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod, Vast.ai and Google Cloud. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. You pay only while a GPU is working for you.
 
 By Hartsy. MIT licensed.
 
@@ -12,11 +12,13 @@ By Hartsy. MIT licensed.
 | **Vast.ai Serverless** | The same on Vast.ai's marketplace. The model is baked into your worker image. | Per second while a worker runs | Cheaper GPUs, when you are happy to build an image with your model in it. |
 | **RunPod GPU Pods** | A whole GPU machine you start and stop from the card. | Per hour while running | Long sessions, or when you want the machine to stay warm. |
 | **Vast.ai Instances** | The same on Vast.ai. | Per hour while running | Long sessions at marketplace prices. |
+| **Google Compute Engine** | A GPU VM in your Google Cloud project, started and stopped from the card. | Per second while running, plus disk | Long sessions on Google's GPUs, with models in a bucket or on a model disk. |
+| **Google Cloud Run** | A GPU service the card creates on Start and deletes on Stop. | Per second while running | Shorter sessions, with no VM to manage. |
 
 ## Requirements
 
 - SwarmUI (current release).
-- An account with RunPod and/or Vast.ai, with credit.
+- An account with RunPod, Vast.ai and/or Google Cloud, with credit. Google Cloud also needs a project with billing and GPU quota, and a service account key.
 - For serverless: an endpoint running the Hartsy worker image. The [setup guides](#quick-start) walk you through it.
   - RunPod: [`kalebbroo/swarmui-worker-runpod`](https://github.com/HartsyAI/RunPod-Worker-SwarmUI)
   - Vast.ai: an image built from [`kalebbroo/swarmui-worker-vast`](https://github.com/HartsyAI/Vast-Worker-SwarmUI)
@@ -37,14 +39,18 @@ To install by hand instead, clone this repository into `SwarmUI/src/Extensions/`
    | [RunPod GPU Pods](docs/setup/runpod-pods.md) | Account, API key, and a network volume. The card creates and starts the pod for you. |
    | [Vast.ai Serverless](docs/setup/vastai-serverless.md) | Account, API key, a worker image with your model in it, and a serverless endpoint. |
    | [Vast.ai Instances](docs/setup/vastai-instances.md) | Account and API key. The card rents and starts the instance for you. |
+   | [Google Compute Engine](docs/setup/google-compute.md) | Project with billing and GPU quota, and a service account key. The card creates and starts the VM for you. |
+   | [Google Cloud Run](docs/setup/google-cloudrun.md) | The same project and key. The card starts a GPU service for you. |
 
-2. **Save your API key in SwarmUI.** Open **User ▸ User Info** and scroll to **API Keys**. Paste your RunPod and/or Vast.ai key into its row and press **Save**. Keys are per user: each user's cloud usage runs on, and is billed to, their own key.
+2. **Save your API key in SwarmUI.** Open **User ▸ User Info** and scroll to **API Keys**. Paste your RunPod, Vast.ai and/or Google Cloud key into its row and press **Save**. For Google Cloud, paste the whole service account JSON key file. Keys are per user: each user's cloud usage runs on, and is billed to, their own key.
 
    ![SwarmUI User tab, User Info, API Keys section](docs/images/swarmui/user-info.png)
 
    ![The RunPod row in the API Keys table, with the key box and Save button](docs/images/swarmui/apikey-runpod.png)
 
    ![The Vast.ai row in the API Keys table, with the key box and Save button](docs/images/swarmui/apikey-vast.png)
+
+   ![The Google Cloud row in the API Keys table. Paste the whole service account JSON key file](docs/images/google/apikey-google.jpg)
 
 3. **Add the card.** Open **Server ▸ Backends**, turn on **Show Advanced**, and press **Cloud Backends**.
 
@@ -57,6 +63,14 @@ To install by hand instead, clone this repository into `SwarmUI/src/Extensions/`
    For example, the RunPod Serverless section, with its endpoint, Max Workers and Idle Shutdown settings, and its **Discover models**, **Validate** and **Refresh** buttons:
 
    <img src="docs/images/swarmui/runpod-serverless-card.png" width="550" alt="Cloud Backends card with the RunPod Serverless section open: Endpoint, Max Workers and Idle Shutdown, then Discover models, Validate and Refresh">
+
+   The Google Compute Engine section, shown without a Google key saved. Model Disk is a dropdown of your disks. Model Bucket is text until a key is saved, because the card lists your buckets with it:
+
+   <img src="docs/images/google/compute-card.jpg" width="550" alt="Cloud Backends card with the Google Compute Engine section open: Instance, Delete On Stop, Image, Region, Zone, MachineType dropdown, Boot Disk, Model Bucket, Model Disk dropdown, Allowed Sources, Max Runtime, then Start Instance and Stop Instance">
+
+   The Google Cloud Run section, shown without a Google key saved:
+
+   <img src="docs/images/google/cloudrun-card.jpg" width="550" alt="Cloud Backends card with the Google Cloud Run section open: Image, Region, GpuType, vCPU, Memory, Model Bucket, Zonal Redundancy, Max Runtime, then Start Service and Stop Service">
 
 5. **Generate.** That's it.
 
@@ -96,6 +110,8 @@ The setup guides walk through the settings that matter, in order:
 - [RunPod GPU Pods](docs/setup/runpod-pods.md): the image, GPU, network volume, Delete On Stop, the failsafes, and the Start and Stop buttons.
 - [Vast.ai Serverless](docs/setup/vastai-serverless.md): the worker image, template, endpoint (Min Load 0, an inactivity timeout) and workergroup.
 - [Vast.ai Instances](docs/setup/vastai-instances.md): the image, GPU, disk, network volume, the failsafes, and the Start and Stop buttons.
+- [Google Compute Engine](docs/setup/google-compute.md): the project, quota and service account, then the machine, zone, model bucket or disk, and the Start and Stop buttons.
+- [Google Cloud Run](docs/setup/google-cloudrun.md): the region, GPU, size, model bucket, and the Start and Stop buttons.
 
 **Still on the version 1 RunPod image (`kalebbroo/swarmui-runpod`)?** It is no longer supported. Move the endpoint to `kalebbroo/swarmui-worker-runpod`; your network volume works with it as it is.
 
@@ -103,6 +119,7 @@ The setup guides walk through the settings that matter, in order:
 
 - Serverless workers shut down after **Idle Shutdown**; nothing keeps one running unless you are generating.
 - If SwarmUI stops unexpectedly, RunPod workers still shut themselves down when idle, and Vast.ai sessions expire on their own.
+- A Google Compute Engine VM bills while it runs, and its boot disk keeps a small charge while the VM is stopped. A Google Cloud Run service bills while it runs, so Stop Service deletes it. Max Runtime is the working safety stop for both.
 - A pod kept alive with **Keep Running On Shutdown** bills while SwarmUI is down; its Max Runtime and Max Spend failsafes resume when the card reattaches.
 - The card shows a warning when a pod or instance created by Cloud Backends (under any name) is running but not attached to any card, for example after SwarmUI stopped uncleanly. Stop it from there.
 - The **Workers** list in each serverless section shows every running worker, with a **Stop** button.
@@ -112,6 +129,7 @@ The setup guides walk through the settings that matter, in order:
 
 - Every worker, pod and instance only accepts requests carrying its access token. Serverless workers get a new token for each lease, which stops working the moment the worker is released; pods and instances get a per-user token the card manages.
 - Vast.ai connections use TLS verified against Vast.ai's root certificate.
+- Google Compute Engine workers are reached over plain HTTP for now, so the worker token crosses the network unencrypted. Narrow **Allowed Sources** to your own address. Google Cloud Run serves HTTPS, but its worker token is stored in the service's environment, so anyone with viewer access to the Google Cloud project can read it. Moving it to Secret Manager is planned.
 - Your provider API keys, and pod and instance tokens, are stored by SwarmUI in `Data/Users.ldb`. Protect that directory.
 - Each user's cloud backends run on their own API key and only accept their own generations.
 
@@ -123,6 +141,8 @@ The setup guides walk through the settings that matter, in order:
 | Use RunPod GPU Pods | Starting, stopping and generating on RunPod pods. |
 | Use Vast.ai | Generating on Vast.ai Serverless workers. |
 | Use Vast.ai Instances | Starting, stopping and generating on Vast.ai instances. |
+| Use Google Compute Engine | Starting, stopping and generating on Google Compute Engine GPU VMs. |
+| Use Google Cloud Run | Starting, stopping and generating on Google Cloud Run GPU services. |
 | Cloud Backends Status/Refresh | Viewing workers and status, discovering models, validating, and stopping workers and orphans. |
 
 All default to power users. Adding the Cloud Backends card itself needs SwarmUI's normal backend permissions.
@@ -137,6 +157,7 @@ Everything the card does is available through SwarmUI's API. See [docs/APIRoutes
 - **The model list is shared across users** of the same server (SwarmUI's model list has no per-user view). Generation itself is per user.
 - **Editing the card restarts it**, which releases every user's running workers. They start again on next use.
 - **Stopping a generation stops every generation on that worker**, because they share one session on the worker.
+- **Google prices are not read yet.** The card shows no cost for Google sections, and Max Spend does nothing for them. Use Max Runtime, and check Google's pricing before you start.
 
 ## Troubleshooting
 
