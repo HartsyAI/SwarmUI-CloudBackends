@@ -32,6 +32,10 @@ public class CloudBackends : Extension
     public static readonly PermInfo PermUseVastAI = Permissions.Register(new PermInfo("use_vastai", "Use Vast.ai", "Allows using Vast.ai's serverless GPU endpoints for image generation.",
         PermissionDefault.POWERUSERS, CloudPermGroup));
 
+    /// <summary>Reading Google Compute Engine's GPU zones, machines and quotas for the card, and later starting and stopping GPU VMs.</summary>
+    public static readonly PermInfo PermUseGoogleCompute = Permissions.Register(new PermInfo("use_google_compute", "Use Google Compute Engine", "Allows using Google Compute Engine GPU VMs for image generation.",
+        PermissionDefault.POWERUSERS, CloudPermGroup));
+
     /// <summary>Starting, stopping and generating on Vast.ai instances.</summary>
     public static readonly PermInfo PermUseVastAIInstances = Permissions.Register(new PermInfo("use_vastai_instances", "Use Vast.ai Instances", "Allows using Vast.ai on-demand rented instances for image generation.",
         PermissionDefault.POWERUSERS, CloudPermGroup));
@@ -54,6 +58,8 @@ public class CloudBackends : Extension
             "Enter your RunPod API key. Create one in <a href='https://console.runpod.io/user/credentials' target='_blank'>RunPod Credentials</a>. Used for both Serverless and GPU Pod backends.");
         RegisterApiKey("vastai_api", "Vast.ai", "https://cloud.vast.ai/manage-keys/",
             "Enter your Vast.ai API key. Create one in <a href='https://cloud.vast.ai/manage-keys/' target='_blank'>Vast.ai Keys, API Keys</a>. Used for both Serverless and Instance backends.");
+        RegisterApiKey("gcloud_api", "Google Cloud", "https://console.cloud.google.com/iam-admin/serviceaccounts",
+            "Paste the whole service account JSON key file. Create one in <a href='https://console.cloud.google.com/iam-admin/serviceaccounts' target='_blank'>Google Cloud, IAM, Service Accounts</a>, then Keys, Add key, JSON. Used for Google Compute Engine GPU VMs.");
         RegisterModelProvider<RunPodServerlessBackend>("runpod_serverless");
         RegisterModelProvider<VastAIBackend>("vastai_serverless");
         RegisterPerUserProvisioning();

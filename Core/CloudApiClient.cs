@@ -22,7 +22,8 @@ public class CloudApiException(string providerName, int status, string detail) :
 /// <param name="apiBase">Base URL that request paths are appended to.</param>
 /// <param name="apiKey">API key, sent as a Bearer token.</param>
 /// <param name="errorMapper">Optionally turns a failed (status, detail) into a provider-specific exception, or null to use <see cref="CloudApiException"/>.</param>
-public class CloudApiClient(string providerName, string apiBase, string apiKey, Func<int, string, Exception> errorMapper = null)
+/// <param name="tokenSource">Optionally supplies a short-lived bearer token per call (for example a Google access token), used instead of <paramref name="apiKey"/>.</param>
+public class CloudApiClient(string providerName, string apiBase, string apiKey, Func<int, string, Exception> errorMapper = null, Func<CancellationToken, Task<string>> tokenSource = null)
 {
     /// <summary>Shared HTTP client for provider APIs and worker gateways (TLS to Vast.ai workers goes through <see cref="VastTls"/>).</summary>
     public static readonly HttpClient Http = NetworkBackendUtils.MakeHttpClient();
@@ -36,10 +37,11 @@ public class CloudApiClient(string providerName, string apiBase, string apiKey, 
     /// <param name="allowNotFound">Return null on a 404 instead of throwing.</param>
     public async Task<JToken> ApiAsync(HttpMethod method, string path, JObject body = null, CancellationToken cancel = default, bool allowNotFound = false)
     {
+        string bearer = tokenSource is null ? apiKey : await tokenSource(cancel);
         HttpRequestMessage MakeRequest()
         {
             HttpRequestMessage request = new(method, $"{apiBase}{path}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             if (body is not null)
             {
                 request.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/json");
