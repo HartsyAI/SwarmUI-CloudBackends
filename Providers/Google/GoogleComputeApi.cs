@@ -49,8 +49,7 @@ public class GoogleComputeApi
     /// <param name="apiKey">The service account JSON key, as the user pasted it.</param>
     public static GoogleComputeApi Create(string apiKey)
     {
-        GoogleCredentials credentials = GoogleCredentials.Parse(apiKey);
-        return new GoogleComputeApi(credentials, new GoogleTokenSource(credentials, CloudApiClient.Http));
+        return new GoogleComputeApi(GoogleCredentials.Parse(apiKey), GoogleTokenSource.For(apiKey));
     }
 
     /// <summary>Creates a client for one service account.</summary>

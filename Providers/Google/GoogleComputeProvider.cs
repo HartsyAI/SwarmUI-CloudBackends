@@ -218,7 +218,7 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
     {
         string url = live.PublicUrl;
         DateTime portUntil = Min(deadline, DateTime.UtcNow.AddSeconds(PortReachSeconds));
-        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel))
+        if (!await VastAIInstanceProvider.WaitForPortAsync(url, portUntil, cancel, "Google Compute"))
         {
             throw new SwarmReadableErrorException($"Google Compute instance '{zone}/{name}' is running at {url}, but nothing accepted a connection on port {settings.SwarmUIPort}. Check that the firewall rule '{FirewallRuleName}' allows your IP ({settings.AllowedSourceRanges}). The VM keeps billing until it is stopped; Stop Instance or the Max Runtime failsafe ends that.");
         }
@@ -322,8 +322,11 @@ public class GoogleComputeProvider(string apiKey, GoogleComputeBackend.Settings 
                 Logs.Warning($"[Google Compute] {zone} has no free {machine.Value.GpuType} right now; trying the next zone.");
             }
         }
-        string where = useDisk ? $"{zones[0]} (the model disk's zone)" : string.Join(", ", zones);
-        throw new SwarmReadableErrorException($"No zone had free {machine.Value.GpuType} capacity: {where}. Try again later, pick another region, or another machine type.");
+        if (useDisk)
+        {
+            throw new SwarmReadableErrorException($"The model disk '{diskName}' keeps new VMs in {zones[0]}, which has no free {machine.Value.GpuType} right now. Try again later, or use a different model disk (or none). The card never deletes this disk.");
+        }
+        throw new SwarmReadableErrorException($"No zone had free {machine.Value.GpuType} capacity: {string.Join(", ", zones)}. Try again later, pick another region, or another machine type.");
     }
 
     /// <summary>Why an existing model disk cannot be used with the card's Zone and Region, or null when it can. A disk attaches only to a VM in its own zone, so a Zone or Region that disagrees with the disk is refused rather than silently overridden.</summary>
