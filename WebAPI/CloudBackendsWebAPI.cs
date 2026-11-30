@@ -136,8 +136,8 @@ public static class CloudBackendsWebAPI
         {
             T backend = await FindOrSpawnInstanceChild<T>(session, input.BackendId, input.Def);
             backend.CheckPermission(session);
-            Task action = input.Start ? backend.StartInstanceAsync() : backend.StopInstanceAsync();
-            Task<bool> stop = action as Task<bool>;
+            Task<bool> stop = input.Start ? null : backend.StopInstanceAsync();
+            Task action = input.Start ? backend.StartInstanceAsync() : stop;
             int seen = 0;
             while (true)
             {
