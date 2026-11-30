@@ -140,8 +140,8 @@ public static class CloudBackendsWebAPI
         {
             T backend = await FindOrSpawnInstanceChild<T>(session, input.BackendId, input.Def);
             backend.CheckPermission(session);
-            Task action = input.Start ? backend.StartInstanceAsync() : backend.StopInstanceAsync();
-            Task<bool> stop = action as Task<bool>;
+            Task<bool> stop = input.Start ? null : backend.StopInstanceAsync();
+            Task action = input.Start ? backend.StartInstanceAsync() : stop;
             int seen = 0;
             while (true)
             {
@@ -506,7 +506,7 @@ public static class CloudBackendsWebAPI
             return Error("No Google Cloud key set. Paste the service account JSON key in User Settings, API Keys, Google Cloud, then reopen this form.", "no_api_key");
         }
         GoogleCredentials credentials = GoogleCredentials.Parse(json);
-        GoogleTokenSource tokens = new(credentials, CloudApiClient.Http);
+        GoogleTokenSource tokens = GoogleTokenSource.For(json);
         return await new GoogleComputeApi(credentials, tokens).ListOptionsAsync(region);
     }
 

@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Hartsy.Extensions.CloudBackends.Core;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
@@ -9,6 +10,9 @@ namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 /// <summary>Trades a service account key for short-lived Google access tokens: signs a JWT with the key, posts it to the token endpoint, and caches the result until shortly before it expires.</summary>
 public class GoogleTokenSource
 {
+    /// <summary>One shared token source per key, so every provider and request for a key reuses its cached token.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, GoogleTokenSource> Shared = new();
+
     /// <summary>OAuth scope for Compute Engine, Cloud Run and Cloud Billing calls.</summary>
     public const string Scope = "https://www.googleapis.com/auth/cloud-platform";
 
@@ -164,5 +168,13 @@ public class GoogleTokenSource
     static string Base64Url(byte[] data)
     {
         return Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    /// <summary>The shared token source for a key file. The key is hashed for the cache, so the key text is not kept as a dictionary key.</summary>
+    /// <param name="apiKey">The service account JSON key, as the user pasted it.</param>
+    public static GoogleTokenSource For(string apiKey)
+    {
+        string id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(apiKey ?? "")));
+        return Shared.GetOrAdd(id, _ => new GoogleTokenSource(GoogleCredentials.Parse(apiKey), CloudApiClient.Http));
     }
 }
