@@ -455,7 +455,7 @@ public static class CloudBackendsWebAPI
             return Error("No Google Cloud key set. Paste the service account JSON key in User Settings, API Keys, Google Cloud, then reopen this form.", "no_api_key");
         }
         GoogleCredentials credentials = GoogleCredentials.Parse(json);
-        using GoogleTokenSource tokens = new(credentials, CloudApiClient.Http);
+        GoogleTokenSource tokens = GoogleTokenSource.For(json);
         return await new GoogleComputeApi(credentials, tokens).ListOptionsAsync(region);
     }
 
