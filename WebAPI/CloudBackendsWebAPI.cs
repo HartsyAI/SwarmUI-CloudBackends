@@ -38,6 +38,10 @@ public static class CloudBackendsWebAPI
         API.RegisterAPICall(CloudStopOrphan, true, CloudBackends.PermCloudStatus);
         API.RegisterAPICall(VastAIListInstanceOptions, false, CloudBackends.PermUseVastAIInstances);
         API.RegisterAPICall(GoogleListComputeOptions, false, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleComputeStartInstance, true, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleComputeStartInstanceWS, true, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleComputeStopInstance, true, CloudBackends.PermUseGoogleCompute);
+        API.RegisterAPICall(GoogleComputeGetInstanceStatus, false, CloudBackends.PermUseGoogleCompute);
         API.RegisterAPICall(CloudListEndpoints, false, Permissions.ViewBackendsList);
     }
 
@@ -440,6 +444,53 @@ public static class CloudBackendsWebAPI
         return await new VastAIInstanceProvider(key, new VastAIInstanceBackend.Settings()).ListAccountOptionsAsync();
     }
 
+    [API.APIDescription("Starts (or creates) the user's Google Compute Engine GPU VM and attaches its worker. Returns once the worker's SwarmUI answers, which can take several minutes on a first boot.",
+        """
+            "message": "Instance started for backend #1."
+        """)]
+    public static Task<JObject> GoogleComputeStartInstance(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        return InstanceActionImpl<GoogleComputeBackend>(session, backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCompute_"), start: true);
+    }
+
+    [API.APIDescription("Websocket variant of GoogleComputeStartInstance: streams {\"status\": ...} while the VM starts, then a final {\"message\": ..., \"done\": true} or {\"error\": ...}.",
+        """
+            "status": "Starting Google Compute Engine instance (up to 900s)..." // repeated, then:
+            "message": "Instance started for backend #1.", "done": true
+        """)]
+    public static async Task<JObject> GoogleComputeStartInstanceWS(WebSocket socket, Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        await API.RunWebsocketHandlerCallWS(InstanceActionInternal<GoogleComputeBackend>, session, (backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCompute_"), true), socket);
+        return null;
+    }
+
+    [API.APIDescription("Detaches the worker of the user's Google Compute Engine VM, then stops the VM, or deletes it if the card created it and Delete On Stop is on.",
+        """
+            "message": "Instance stopped for backend #1."
+        """)]
+    public static Task<JObject> GoogleComputeStopInstance(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id)
+    {
+        return InstanceActionImpl<GoogleComputeBackend>(session, backend_id, CloudBackendsBackend.ProviderByPrefix("GoogleCompute_"), start: false);
+    }
+
+    [API.APIDescription("Gets the live status of the user's Google Compute Engine VM. Cost is not yet reported (prices are not read yet), so cost_per_hour is 0. Cached for a few seconds.",
+        """
+            "has_instance": true, // false with a "message" when no VM is resolved yet
+            "instance_id": "us-central1-a/swarmui-cloudbackends-3",
+            "status": "running",
+            "gpu_name": "L4",
+            "gpu_count": 1,
+            "cost_per_hour": 0,
+            "uptime_seconds": 123,
+            "allowed_actions": [],
+            "public_url": "http://34.1.2.3:7801"
+        """)]
+    public static Task<JObject> GoogleComputeGetInstanceStatus(Session session, [API.APIParameter("ID of the 'Cloud Backends' card.")] int backend_id,
+        [API.APIParameter("Skip the status cache, for example right after a Start or Stop.")] bool force_refresh = false)
+    {
+        return InstanceStatusImpl<GoogleComputeBackend>(session, backend_id, force_refresh, CloudBackendsBackend.ProviderByPrefix("GoogleCompute_"));
+    }
+
     [API.APIDescription("Lists what the user's Google Cloud project can use for Compute Engine GPU VMs in one region, for the card's dropdowns: GPU zones, the curated GPU machine types with the zones that offer their GPU, and GPU quotas.",
         """
             "project_id": "my-project", "region": "us-central1",
@@ -541,6 +592,14 @@ public static class CloudBackendsWebAPI
                 entry["start_call_ws"] = "VastAIStartInstanceWS";
                 entry["stop_call"] = "VastAIStopInstance";
                 entry["status_call"] = "VastAIGetInstanceStatus";
+            }
+            else if (def.Prefix == "GoogleCompute_")
+            {
+                entry["item_label"] = "Instance";
+                entry["start_call"] = "GoogleComputeStartInstance";
+                entry["start_call_ws"] = "GoogleComputeStartInstanceWS";
+                entry["stop_call"] = "GoogleComputeStopInstance";
+                entry["status_call"] = "GoogleComputeGetInstanceStatus";
             }
             providers.Add(entry);
         }

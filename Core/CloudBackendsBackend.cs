@@ -1,5 +1,6 @@
 using FreneticUtilities.FreneticDataSyntax;
 using FreneticUtilities.FreneticExtensions;
+using Hartsy.Extensions.CloudBackends.Providers.Google;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Hartsy.Extensions.CloudBackends.Providers.VastAI;
 using SwarmUI.Accounts;
@@ -140,6 +141,51 @@ public class CloudBackendsBackend : AbstractT2IBackend
         [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
         [ConfigComment("How long to wait for the instance to boot and SwarmUI on it to answer.\nRaise it if the first start of a large image times out.")]
         public int VastAIInstance_StartupTimeoutSec = 900;
+
+        [ConfigComment("Turn Google Compute Engine GPU VMs on or off.")]
+        public bool GoogleCompute_Enabled = false;
+        [SuggestionPlaceholder(Text = "leave blank to create one")]
+        [ConfigComment("Which VM to use, as zone/name.\nLeave blank and Start creates one, and finds it again next time.\nOr name a VM you made yourself (it must run the Hartsy worker, see Worker Token).")]
+        public string GoogleCompute_InstanceId = "";
+        [ConfigComment("Only for a VM you made yourself (shown once you pick one under Instance): the worker token in its worker config.\nThe card makes its own token for VMs it creates. Hidden once saved.")]
+        [ValueIsSecret]
+        public string GoogleCompute_WorkerToken = "";
+        [ConfigComment("What Stop Instance does.\nOn: deletes a VM the card created, with its boot disk, so nothing bills. Keep models in a bucket.\nOff: stops it. The boot disk keeps billing while it is stopped, and the VM can start again.")]
+        public bool GoogleCompute_DeleteOnStop = true;
+        [SuggestionPlaceholder(Text = "pick an image, or type your own")]
+        [ConfigComment("The Docker image the VM runs. Use the Hartsy worker, HartsyInference.")]
+        public string GoogleCompute_Image = CloudBackendTypes.DefaultGoogleImage;
+        [ConfigComment("Region to create the VM in, for example us-central1.")]
+        public string GoogleCompute_Region = "us-central1";
+        [SuggestionPlaceholder(Text = "leave blank for any zone with the GPU")]
+        [ConfigComment("Zone to create the VM in. Blank tries each zone in the region that has the GPU, until one has free capacity.")]
+        public string GoogleCompute_Zone = "";
+        [SuggestionPlaceholder(Text = "pick a machine, or type one")]
+        [ConfigComment("The GPU machine to rent. g2-standard-8 has one NVIDIA L4 (24 GB). g4-standard-48 has one RTX PRO 6000 (96 GB).")]
+        public string GoogleCompute_MachineType = "g2-standard-8";
+        [ConfigComment("Use a Spot VM: much cheaper, but Google can reclaim it at any time, which stops it. A Spot VM stopped by Google can be started again.")]
+        public bool GoogleCompute_Spot = false;
+        [ManualSettingsOptions(Vals = ["50", "100", "200"], ManualNames = ["50 GB", "100 GB", "200 GB"])]
+        [ConfigComment("Size of the VM's boot disk. It holds the worker image, so it must be well above the image size. It is deleted with the VM.")]
+        public int GoogleCompute_BootDiskGb = 100;
+        [SuggestionPlaceholder(Text = "Cloud Storage bucket name")]
+        [ConfigComment("A Cloud Storage bucket with your models, mounted read-only on the VM.\nBlank uses the models inside the worker image instead.")]
+        public string GoogleCompute_ModelBucket = "";
+        [ConfigComment("Which source addresses may reach the worker port, as CIDR ranges.\nThe worker token travels over plain HTTP for now, so narrow this to your own address, such as 203.0.113.7/32, when you can.")]
+        public string GoogleCompute_AllowedSourceRanges = "0.0.0.0/0";
+        [ManualSettingsOptions(Vals = ["0", "30", "60", "120", "240", "480", "720", "1440"], ManualNames = ["Off", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours"])]
+        [ConfigComment("Safety stop: stops the VM after it has run this long, in case you forget it.")]
+        public int GoogleCompute_MaxRuntimeMinutes = 240;
+        [ManualSettingsOptions(Vals = ["0", "1", "2", "5", "10", "20", "50", "100"], ManualNames = ["Off", "$1", "$2", "$5", "$10", "$20", "$50", "$100"])]
+        [ConfigComment("Safety stop by cost. It needs prices, which are not read yet, so it does nothing until they are.")]
+        public double GoogleCompute_MaxSpendUsd = 0;
+        [ConfigComment("The port SwarmUI's worker listens on inside the VM. The firewall rule opens it.\nChange it only for a custom image that listens elsewhere.")]
+        public int GoogleCompute_SwarmUIPort = 7801;
+        [ManualSettingsOptions(Vals = ["300", "600", "900", "1200", "1800"], ManualNames = ["5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes"])]
+        [ConfigComment("How long to wait for the VM to boot and the worker to answer. The first boot pulls the image, so allow several minutes.")]
+        public int GoogleCompute_StartupTimeoutSec = 900;
+        [ConfigComment("The VM's boot disk image. Keep the default Deep Learning VM image, which ships the NVIDIA 580 driver.")]
+        public string GoogleCompute_BootImage = "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580";
     }
 
     /// <summary>Settings the card folds into each section's collapsed Advanced group.</summary>
@@ -148,7 +194,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodServerless_StartupTimeoutSec",
         "RunPodPods_TemplateId", "RunPodPods_GpuCount", "RunPodPods_VolumeGb", "RunPodPods_VolumeMountPath", "RunPodPods_SwarmUIPort", "RunPodPods_StartupTimeoutSec", "RunPodPods_KeepRunningOnShutdown",
         "VastAI_StartupTimeoutSec",
-        "VastAIInstance_TemplateHashId", "VastAIInstance_VolumeMountPath", "VastAIInstance_SwarmUIPort", "VastAIInstance_StartupTimeoutSec"
+        "VastAIInstance_TemplateHashId", "VastAIInstance_VolumeMountPath", "VastAIInstance_SwarmUIPort", "VastAIInstance_StartupTimeoutSec",
+        "GoogleCompute_BootImage", "GoogleCompute_SwarmUIPort", "GoogleCompute_StartupTimeoutSec"
     ];
 
     /// <summary>This backend's settings.</summary>
@@ -169,7 +216,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
         new("RunPodServerless_", "RunPod Serverless", "runpod_api", IsInstance: false, CloudBackendTypes.RunPodServerless, "runpod-serverless.md"),
         new("RunPodPods_", "RunPod GPU Pods", "runpod_api", IsInstance: true, CloudBackendTypes.RunPodPods, "runpod-pods.md"),
         new("VastAI_", "Vast.ai Serverless", "vastai_api", IsInstance: false, CloudBackendTypes.VastAI, "vastai-serverless.md"),
-        new("VastAIInstance_", "Vast.ai Instances", "vastai_api", IsInstance: true, CloudBackendTypes.VastAIInstance, "vastai-instances.md")
+        new("VastAIInstance_", "Vast.ai Instances", "vastai_api", IsInstance: true, CloudBackendTypes.VastAIInstance, "vastai-instances.md"),
+        new("GoogleCompute_", "Google Compute Engine", "gcloud_api", IsInstance: true, CloudBackendTypes.GoogleCompute, "google-compute.md")
     ];
 
     /// <summary>Looks up a provider definition by its settings prefix (e.g. "RunPodPods_").</summary>
@@ -182,6 +230,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodPods_" => Config.RunPodPods_Enabled,
         "VastAI_" => Config.VastAI_Enabled,
         "VastAIInstance_" => Config.VastAIInstance_Enabled,
+        "GoogleCompute_" => Config.GoogleCompute_Enabled,
         _ => false
     };
 
@@ -346,6 +395,10 @@ public class CloudBackendsBackend : AbstractT2IBackend
             if (settings is VastAIInstanceBackend.Settings vast)
             {
                 vast.Label = uniqueName;
+            }
+            if (settings is GoogleComputeBackend.Settings google)
+            {
+                google.InstanceName = uniqueName;
             }
             Logs.Info($"[CloudBackends] Spawning {def.Label} child of backend #{BackendData.ID} for user '{user.UserID}'.");
             BackendHandler.BackendData data = Handler.AddNewNonrealBackend(def.Type, BackendData, settings, newData =>

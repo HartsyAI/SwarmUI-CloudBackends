@@ -6,11 +6,20 @@ using System.Text.RegularExpressions;
 
 namespace Hartsy.Extensions.CloudBackends.Providers.Google;
 
-/// <summary>Read-only Compute Engine calls for the card's dropdowns: which zones have which GPUs, the GPU machine types, and the GPU quotas. Every call is authenticated with a short-lived token from <see cref="GoogleTokenSource"/>.</summary>
+/// <summary>Compute Engine calls for the card: read-only option lists for its dropdowns, and the instance, firewall and operation calls the GPU VM provider needs. Every call is authenticated with a short-lived token from <see cref="GoogleTokenSource"/>.</summary>
 public class GoogleComputeApi
 {
     /// <summary>Compute Engine REST root for the project; request paths are appended to it.</summary>
     public const string ApiBase = "https://compute.googleapis.com/compute/v1/projects/";
+
+    /// <summary>Label every VM this extension creates carries, so orphans can be found and listed.</summary>
+    public const string ManagedLabelKey = "managed-by";
+
+    /// <summary>Value of <see cref="ManagedLabelKey"/> on managed VMs.</summary>
+    public const string ManagedLabelValue = "swarmui-cloudbackends";
+
+    /// <summary>Network tag on managed VMs, which the firewall rule targets.</summary>
+    public const string NetworkTag = "swarmui-cloudbackends";
 
     /// <summary>GPU machine types the card offers. The GPU type is the accelerator name Compute Engine reports, and <c>VramGb</c> is the card's memory.</summary>
     public static readonly (string MachineType, string GpuType, int GpuCount, int VramGb)[] GpuMachines =
@@ -21,11 +30,24 @@ public class GoogleComputeApi
         ("a2-ultragpu-1g", "nvidia-a100-80gb", 1, 80)
     ];
 
+    /// <summary>How often a long-running Compute operation is polled, in milliseconds.</summary>
+    const int OperationPollMs = 3000;
+
+    /// <summary>Longest a single Compute operation may run before it is abandoned.</summary>
+    static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(10);
+
     /// <summary>Project the credentials belong to.</summary>
     readonly string ProjectId;
 
     /// <summary>Client that adds the bearer token and maps Google's errors.</summary>
     readonly CloudApiClient Api;
+
+    /// <summary>Creates a client for the service account in a key file, with its own token source.</summary>
+    /// <param name="apiKey">The service account JSON key, as the user pasted it.</param>
+    public static GoogleComputeApi Create(string apiKey)
+    {
+        return new GoogleComputeApi(GoogleCredentials.Parse(apiKey), GoogleTokenSource.For(apiKey));
+    }
 
     /// <summary>Creates a client for one service account.</summary>
     /// <param name="credentials">Parsed service account key.</param>
@@ -36,7 +58,7 @@ public class GoogleComputeApi
         Api = new CloudApiClient("Google Compute", ApiBase + credentials.ProjectId, "", MapError, tokens.GetAccessTokenAsync);
     }
 
-    /// <summary>Lists GPU zones, GPU machine types and GPU quotas for one region, for the card's dropdowns. Lists that fail come back empty instead of failing the whole form.</summary>
+    /// <summary>Lists GPU zones, GPU machine types and GPU quotas for one region, for the card's dropdowns. The accelerator list is required. The region and project quota reads are optional: a failure is logged and the rest still loads.</summary>
     /// <param name="region">Region to report, for example <c>us-central1</c>.</param>
     /// <param name="cancel">Cancels the requests.</param>
     public async Task<JObject> ListOptionsAsync(string region, CancellationToken cancel = default)
@@ -57,6 +79,198 @@ public class GoogleComputeApi
             ["machines"] = MachinesFor(accelerators),
             ["quotas"] = ParseGpuQuotas(regionInfo, project)
         };
+    }
+
+    /// <summary>The zones in a region that offer a given GPU type, sorted by name.</summary>
+    /// <param name="region">Region to search.</param>
+    /// <param name="gpuType">Accelerator name, for example <c>nvidia-l4</c>.</param>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<List<string>> ZonesWithGpuAsync(string region, string gpuType, CancellationToken cancel = default)
+    {
+        JToken aggregated = await Api.ApiAsync(HttpMethod.Get, "/aggregated/acceleratorTypes", null, cancel);
+        return ParseAccelerators(aggregated as JObject, region)
+            .Where(row => row["type"]?.ToString() == gpuType)
+            .Select(row => row["zone"].ToString())
+            .Distinct()
+            .OrderBy(zone => zone, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>Reads one instance, or null if it does not exist.</summary>
+    /// <param name="zone">Zone the instance is in.</param>
+    /// <param name="name">Instance name.</param>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<JObject> GetInstanceAsync(string zone, string name, CancellationToken cancel = default)
+    {
+        return (await Api.ApiAsync(HttpMethod.Get, $"/zones/{zone}/instances/{name}", null, cancel, allowNotFound: true)) as JObject;
+    }
+
+    /// <summary>Creates an instance and waits for the create operation. A zone with no free GPU throws <see cref="ZoneExhaustedException"/>, so the caller can try another zone.</summary>
+    /// <param name="zone">Zone to create it in.</param>
+    /// <param name="body">Instance resource, as <see cref="GoogleComputeProvider.BuildInstanceBody"/> builds it.</param>
+    /// <param name="cancel">Cancels the wait. The create itself is never cancelled mid-flight.</param>
+    public async Task InsertInstanceAsync(string zone, JObject body, CancellationToken cancel = default)
+    {
+        JToken op = await Api.ApiAsync(HttpMethod.Post, $"/zones/{zone}/instances", body, CancellationToken.None);
+        await WaitForOperationAsync($"/zones/{zone}", op as JObject, cancel);
+    }
+
+    /// <summary>Starts or stops an instance and waits for the operation. A missing instance is ignored.</summary>
+    /// <param name="zone">Zone the instance is in.</param>
+    /// <param name="name">Instance name.</param>
+    /// <param name="action">Either <c>start</c> or <c>stop</c>.</param>
+    /// <param name="cancel">Cancels the wait.</param>
+    public async Task InstanceActionAsync(string zone, string name, string action, CancellationToken cancel = default)
+    {
+        JToken op = await Api.ApiAsync(HttpMethod.Post, $"/zones/{zone}/instances/{name}/{action}", null, cancel, allowNotFound: true);
+        if (op is not null)
+        {
+            await WaitForOperationAsync($"/zones/{zone}", op as JObject, cancel);
+        }
+    }
+
+    /// <summary>Deletes an instance, its boot disk included, and waits for the operation. A missing instance is ignored.</summary>
+    /// <param name="zone">Zone the instance is in.</param>
+    /// <param name="name">Instance name.</param>
+    /// <param name="cancel">Cancels the wait.</param>
+    public async Task DeleteInstanceAsync(string zone, string name, CancellationToken cancel = default)
+    {
+        JToken op = await Api.ApiAsync(HttpMethod.Delete, $"/zones/{zone}/instances/{name}", null, cancel, allowNotFound: true);
+        if (op is not null)
+        {
+            await WaitForOperationAsync($"/zones/{zone}", op as JObject, cancel);
+        }
+    }
+
+    /// <summary>Lists every instance in the project that carries this extension's managed label, across all zones.</summary>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<List<JObject>> ListManagedInstancesAsync(CancellationToken cancel = default)
+    {
+        string filter = Uri.EscapeDataString($"labels.{ManagedLabelKey}={ManagedLabelValue}");
+        List<JObject> result = [];
+        string pageToken = null;
+        do
+        {
+            string query = $"/aggregated/instances?filter={filter}" + (pageToken is null ? "" : $"&pageToken={Uri.EscapeDataString(pageToken)}");
+            JToken resp = await Api.ApiAsync(HttpMethod.Get, query, null, cancel);
+            if (resp?["items"] is JObject items)
+            {
+                foreach (KeyValuePair<string, JToken> scope in items)
+                {
+                    if (scope.Value?["instances"] is JArray instances)
+                    {
+                        result.AddRange(instances.OfType<JObject>());
+                    }
+                }
+            }
+            pageToken = resp?["nextPageToken"]?.ToString();
+        }
+        while (!string.IsNullOrEmpty(pageToken));
+        return result;
+    }
+
+    /// <summary>Makes sure a firewall rule allows TCP on one port from the given source ranges to managed VMs. Creates it when missing; an existing rule is left as it is.</summary>
+    /// <param name="ruleName">Rule name, for example <c>swarmui-cloudbackends-7801</c>.</param>
+    /// <param name="port">Port to open.</param>
+    /// <param name="sourceRanges">Source CIDR ranges, comma separated, for example <c>0.0.0.0/0</c>.</param>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task EnsureFirewallAsync(string ruleName, int port, string sourceRanges, CancellationToken cancel = default)
+    {
+        string[] wanted = sourceRanges.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        JToken existing = await Api.ApiAsync(HttpMethod.Get, $"/global/firewalls/{ruleName}", null, cancel, allowNotFound: true);
+        if (existing is not null)
+        {
+            HashSet<string> current = new((existing["sourceRanges"] as JArray ?? []).Select(r => r.ToString()), StringComparer.Ordinal);
+            if (current.SetEquals(wanted))
+            {
+                return;
+            }
+            Logs.Info($"[Google Compute] Updating firewall rule '{ruleName}' to sources {string.Join(", ", wanted)}.");
+            JToken patchOp = await Api.ApiAsync(HttpMethod.Patch, $"/global/firewalls/{ruleName}", new JObject { ["sourceRanges"] = new JArray(wanted) }, cancel);
+            await WaitForOperationAsync("/global", patchOp as JObject, cancel);
+            return;
+        }
+        JObject rule = new()
+        {
+            ["name"] = ruleName,
+            ["network"] = $"projects/{ProjectId}/global/networks/default",
+            ["direction"] = "INGRESS",
+            ["allowed"] = new JArray(new JObject { ["IPProtocol"] = "tcp", ["ports"] = new JArray(port.ToString()) }),
+            ["sourceRanges"] = new JArray(wanted),
+            ["targetTags"] = new JArray(NetworkTag)
+        };
+        JToken op = await Api.ApiAsync(HttpMethod.Post, "/global/firewalls", rule, cancel);
+        await WaitForOperationAsync("/global", op as JObject, cancel);
+    }
+
+    /// <summary>The last lines of an instance's serial console, which is where a failed startup script writes its errors, or null if none could be read.</summary>
+    /// <param name="zone">Zone the instance is in.</param>
+    /// <param name="name">Instance name.</param>
+    /// <param name="cancel">Cancels the request.</param>
+    public async Task<string> SerialTailAsync(string zone, string name, CancellationToken cancel = default)
+    {
+        try
+        {
+            JToken resp = await Api.ApiAsync(HttpMethod.Get, $"/zones/{zone}/instances/{name}/serialPort?port=1", null, cancel, allowNotFound: true);
+            string text = resp?["contents"]?.ToString() ?? "";
+            string[] lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            return lines.Length == 0 ? null : string.Join("\n", lines.TakeLast(15));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logs.Verbose($"[Google Compute] Could not read serial output for {name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Sends a signed-in request to a worker's own HTTP address, using this client's token-free transport. Used to wait for the worker's SwarmUI to answer.</summary>
+    /// <param name="publicUrl">Worker address, for example <c>http://1.2.3.4:7801</c>.</param>
+    /// <param name="deadline">When to give up.</param>
+    /// <param name="hint">Message suffix that says what to check when the worker never answers.</param>
+    /// <param name="workerToken">Gateway token the worker must accept.</param>
+    /// <param name="cancel">Cancels the wait.</param>
+    public Task WaitForWorkerAsync(string publicUrl, DateTime deadline, string hint, string workerToken, CancellationToken cancel)
+    {
+        return Api.WaitForSwarmAsync(publicUrl, deadline, hint, workerToken, CloudApiClient.Http, cancel);
+    }
+
+    /// <summary>Waits for a Compute operation to reach DONE. Throws if it finished with an error: a zone with no capacity becomes <see cref="ZoneExhaustedException"/>, anything else a readable message.</summary>
+    /// <param name="scope">Path of the resource the operation belongs to: <c>/zones/&lt;zone&gt;</c> or <c>/global</c>.</param>
+    /// <param name="op">Operation returned by the create, delete or action call, or null when none was returned.</param>
+    /// <param name="cancel">Cancels the wait.</param>
+    async Task WaitForOperationAsync(string scope, JObject op, CancellationToken cancel)
+    {
+        if (op is null)
+        {
+            return;
+        }
+        string name = op["name"]?.ToString();
+        DateTime until = DateTime.UtcNow + OperationTimeout;
+        while (true)
+        {
+            if (op["status"]?.ToString() == "DONE")
+            {
+                break;
+            }
+            if (DateTime.UtcNow > until)
+            {
+                throw new SwarmReadableErrorException($"Google Compute operation '{name}' did not finish within {OperationTimeout.TotalMinutes:0} minutes.");
+            }
+            await Task.Delay(OperationPollMs, cancel);
+            op = await Api.ApiAsync(HttpMethod.Get, $"{scope}/operations/{name}", null, cancel) as JObject ?? op;
+        }
+        JArray errors = op["error"]?["errors"] as JArray;
+        if (errors is null || errors.Count == 0)
+        {
+            return;
+        }
+        string code = errors[0]?["code"]?.ToString() ?? "";
+        string message = errors[0]?["message"]?.ToString() ?? "unknown error";
+        if (code == "ZONE_RESOURCE_POOL_EXHAUSTED" || message.Contains("ZONE_RESOURCE_POOL_EXHAUSTED", StringComparison.Ordinal))
+        {
+            throw new ZoneExhaustedException(message);
+        }
+        throw new SwarmReadableErrorException($"Google Compute operation failed ({code}): {message}");
     }
 
     /// <summary>True for a region name in Google's form, such as <c>us-central1</c> or <c>asia-southeast1</c>. Checked before a region is put into a request path.</summary>
@@ -85,6 +299,27 @@ public class GoogleComputeApi
             return null;
         }
     }
+
+    /// <summary>The curated GPU machine type entry for a machine type name, or null if it is not one of them.</summary>
+    /// <param name="machineType">Machine type name, for example <c>g2-standard-8</c>.</param>
+    internal static MachineSpec? FindMachine(string machineType)
+    {
+        foreach ((string name, string gpuType, int gpuCount, int vramGb) in GpuMachines)
+        {
+            if (name == machineType)
+            {
+                return new MachineSpec(name, gpuType, gpuCount, vramGb);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>One curated GPU machine type: its name, the accelerator it carries, how many GPUs, and the VRAM per GPU.</summary>
+    /// <param name="MachineType">Machine type name, for example <c>g2-standard-8</c>.</param>
+    /// <param name="GpuType">Accelerator name, for example <c>nvidia-l4</c>.</param>
+    /// <param name="GpuCount">GPUs on the machine.</param>
+    /// <param name="VramGb">VRAM per GPU, in GB.</param>
+    public readonly record struct MachineSpec(string MachineType, string GpuType, int GpuCount, int VramGb);
 
     /// <summary>Turns the aggregated accelerator list into one row per zone and GPU type, limited to one region's zones.</summary>
     /// <param name="aggregated">Body of <c>aggregated/acceleratorTypes</c>, keyed by <c>zones/&lt;zone&gt;</c>.</param>
@@ -145,8 +380,8 @@ public class GoogleComputeApi
     }
 
     /// <summary>Keeps the GPU quotas: the region's NVIDIA and preemptible (Spot) limits, plus the project-wide total of all GPUs.</summary>
-    /// <param name="regionInfo">Body of <c>regions/&lt;region&gt;</c>, with a <c>quotas</c> array.</param>
-    /// <param name="project">Body of the project resource, with a <c>quotas</c> array.</param>
+    /// <param name="regionInfo">Body of <c>regions/&lt;region&gt;</c>, with a <c>quotas</c> array, or null.</param>
+    /// <param name="project">Body of the project resource, with a <c>quotas</c> array, or null.</param>
     internal static JArray ParseGpuQuotas(JToken regionInfo, JToken project)
     {
         JArray rows = [];
@@ -187,7 +422,7 @@ public class GoogleComputeApi
         }
         if (body.Contains("ZONE_RESOURCE_POOL_EXHAUSTED", StringComparison.Ordinal))
         {
-            return new SwarmReadableErrorException("That zone has no free capacity for this GPU right now. Try another zone or region.");
+            return new ZoneExhaustedException("That zone has no free capacity for this GPU right now.");
         }
         if (body.Contains("QUOTA_EXCEEDED", StringComparison.Ordinal) || (status == 403 && body.Contains("Quota", StringComparison.Ordinal)))
         {
@@ -200,3 +435,6 @@ public class GoogleComputeApi
         return new CloudApiException("Google Compute", status, body);
     }
 }
+
+/// <summary>A zone had no free capacity for the requested GPU. Raised so the provider can try the next zone.</summary>
+public class ZoneExhaustedException(string message) : SwarmReadableErrorException(message);

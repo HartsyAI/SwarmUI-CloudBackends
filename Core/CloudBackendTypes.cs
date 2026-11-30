@@ -1,4 +1,5 @@
 using FreneticUtilities.FreneticDataSyntax;
+using Hartsy.Extensions.CloudBackends.Providers.Google;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Hartsy.Extensions.CloudBackends.Providers.VastAI;
 using SwarmUI.Backends;
@@ -15,11 +16,15 @@ public static class CloudBackendTypes
     /// <summary>Default worker image for Vast.ai instances: the Hartsy Vast.ai worker, pinned to the release this version was tested with.</summary>
     public const string DefaultVastImage = "kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference";
 
+    /// <summary>Default worker image for Google Compute Engine VMs: the Hartsy worker base, HartsyInference. Pinned to an edge build until a versioned tag is published.</summary>
+    public const string DefaultGoogleImage = "kalebbroo/swarmui-worker-base:edge-hartsyinference";
+
     /// <summary>The Hartsy worker images the card suggests for each instance section's image field.</summary>
     public static readonly Dictionary<string, (string Image, string Label)[]> WorkerImages = new()
     {
         ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-runpod:2.0.0-comfyui", "Hartsy worker, ComfyUI")],
-        ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")]
+        ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")],
+        ["GoogleCompute_"] = [(DefaultGoogleImage, "Hartsy worker, HartsyInference (needs a CUDA 13 driver)")]
     };
 
     /// <summary>True for worker images whose backend needs a CUDA 13 driver: HartsyInference's GPU kernels are PTX 9.0.</summary>
@@ -39,6 +44,9 @@ public static class CloudBackendTypes
 
     /// <summary>Hidden type record for the Vast.ai Instances child backend.</summary>
     public static readonly BackendHandler.BackendType VastAIInstance = BuildHidden<VastAIInstanceBackend>("vastai_instance_hidden", "Vast.ai Instances");
+
+    /// <summary>Hidden type record for the Google Compute Engine GPU VM child backend.</summary>
+    public static readonly BackendHandler.BackendType GoogleCompute = BuildHidden<GoogleComputeBackend>("googlecompute_instance_hidden", "Google Compute Engine");
 
     /// <summary>Type record for the owner-gated swarm backend attached to a started cloud instance (see <see cref="OwnerBoundSwarmBackend"/>).</summary>
     public static readonly BackendHandler.BackendType OwnerBoundSwarm = BuildHidden<OwnerBoundSwarmBackend>("cloudbackends_owner_swarm_hidden", "Cloud Instance Swarm");
