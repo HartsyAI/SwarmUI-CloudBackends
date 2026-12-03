@@ -183,7 +183,8 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             Token = token,
             WorkerId = output["worker_id"]?.ToString(),
             LeaseId = jobId,
-            Protocol = protocol
+            Protocol = protocol,
+            ModelNotice = WorkerState.DescribeModels(output["models"])
         };
     }
 
@@ -579,9 +580,13 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
         {
             findings.Add(Finding("warning", $"The endpoint runs '{image}', not the Hartsy RunPod worker (kalebbroo/swarmui-worker-runpod). Other images will not answer lease requests."));
         }
-        if (!version1Image && (image.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) || (image.Length > 0 && !image.Contains(':'))))
+        if (!version1Image && CloudBackendTypes.IsUnpinned(image))
         {
-            findings.Add(Finding("warning", $"The endpoint's image '{image}' is not pinned to a version. Pin a release tag so workers do not change underneath you."));
+            findings.Add(Finding("warning", $"The endpoint's image '{image}' is not pinned to a release. Edge, pull request and release candidate tags (and latest) move, so workers change underneath you. Pin a release tag such as 2.0.0-hartsyinference."));
+        }
+        if (image.Length > 0 && await ImageRegistry.CheckAsync(Http, image, cancel) == ImageTagStatus.Missing)
+        {
+            findings.Add(Finding("error", ImageRegistry.MissingMessage(image, "RunPod")));
         }
         return findings;
     }

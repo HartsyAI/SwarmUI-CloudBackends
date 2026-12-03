@@ -175,6 +175,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
         worker.Token = token;
         worker.WorkerId = lease["worker_id"]?.ToString();
         worker.Protocol = protocol;
+        worker.ModelNotice = WorkerState.DescribeModels(lease["models"]);
     }
 
     /// <summary>Reads the session's current expiry from the worker without extending it.</summary>
