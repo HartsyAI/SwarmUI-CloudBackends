@@ -304,6 +304,10 @@ public class VastAIInstanceProvider(string apiKey, VastAIInstancePlan plan) : IC
     /// The request is never cancelled once sent, since an instance Vast rents bills and losing its ID would leave it running.</summary>
     public async Task<string> CreateInstanceAsync(CancellationToken cancel = default)
     {
+        if (string.IsNullOrWhiteSpace(plan.TemplateHashId) && !string.IsNullOrWhiteSpace(plan.Image))
+        {
+            await ImageRegistry.ThrowIfMissingAsync(CloudApiClient.Http, plan.Image, "Vast.ai", cancel);
+        }
         string gpuName = plan.GpuName?.Trim() ?? "";
         JArray offers = await SearchOffersAsync(gpuName, gpuName.Length > 0 ? 0 : DefaultMinGpuRamMb, cancel);
         string offerId = offers.FirstOrDefault(o => !SkippedMachines.Contains(o["machine_id"]?.ToString() ?? ""))?["id"]?.ToString()

@@ -355,6 +355,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             await RefreshProviderIfKeyChangedAsync();
             provider = Provider ?? throw new SwarmReadableErrorException("This cloud backend is shutting down.");
             worker = await provider.AcquireWorkerAsync(MakeLeaseRequest(), linked.Token);
+            if (!string.IsNullOrEmpty(worker.ModelNotice))
+            {
+                Logs.Warning($"[{provider.ProviderName}] Worker {worker.WorkerId}: {worker.ModelNotice}");
+            }
             WorkerSlot slot = new() { Worker = worker, Provider = provider, ConnectUrl = await provider.GetConnectUrlAsync(worker) };
             await WaitForWorkerBackendsLoadedAsync(slot, provider);
             slot.Child = CloudChildBackend.Attach(this, slot.ConnectUrl, $"[{provider.ProviderName} worker {worker.WorkerId}] Cloud Serverless", BaseConfig.StartupTimeoutSec, worker.Token is null ? null : $"Bearer {worker.Token}");
@@ -1062,6 +1066,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 ["public_url"] = slot.Worker.PublicUrl,
                 ["age_seconds"] = (int)(DateTime.UtcNow - slot.StartedUtc).TotalSeconds,
                 ["in_use"] = slot.InUse,
+                ["models_notice"] = slot.Worker.ModelNotice,
                 ["child_backend_id"] = slot.Child?.ID,
                 ["backends"] = new JArray(slot.Grandchildren.Select(d => new JObject
                 {

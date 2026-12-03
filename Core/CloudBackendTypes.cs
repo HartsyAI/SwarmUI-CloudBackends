@@ -22,6 +22,24 @@ public static class CloudBackendTypes
         ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")]
     };
 
+    /// <summary>True for an image reference that can change under you: no tag or <c>latest</c>, or a tag that moves (<c>edge-</c> follows main, <c>pr-</c> and <c>rc-</c> are builds not meant for production). A digest is pinned.</summary>
+    public static bool IsUnpinned(string image)
+    {
+        string reference = image?.Trim() ?? "";
+        if (reference.Length == 0 || reference.Contains('@'))
+        {
+            return false;
+        }
+        int colon = reference.LastIndexOf(':');
+        if (colon < 0 || colon < reference.LastIndexOf('/'))
+        {
+            return true;
+        }
+        string tag = reference[(colon + 1)..];
+        return tag.Equals("latest", StringComparison.OrdinalIgnoreCase) || tag.StartsWith("edge-", StringComparison.OrdinalIgnoreCase)
+            || tag.StartsWith("pr-", StringComparison.OrdinalIgnoreCase) || tag.StartsWith("rc-", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>True for worker images whose backend needs a CUDA 13 driver: HartsyInference's GPU kernels are PTX 9.0.</summary>
     public static bool NeedsCuda13(string image)
     {

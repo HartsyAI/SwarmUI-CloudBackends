@@ -41,6 +41,9 @@ public class CloudWorkerInfo
     /// <summary>RunPod version 1 workers only: keepalive jobs submitted and not yet cancelled.</summary>
     public readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> KeepaliveJobs = new();
 
+    /// <summary>What the worker reported about its models when it is off (no volume found, an empty one, baked models hidden), in plain words, or null. See <see cref="WorkerState.DescribeModels"/>.</summary>
+    public string ModelNotice;
+
     /// <summary>Lease checks in a row that could not reach the worker. Reset by any answer.</summary>
     public int FailedLeaseChecks;
 

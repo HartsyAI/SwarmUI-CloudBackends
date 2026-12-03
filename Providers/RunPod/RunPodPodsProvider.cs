@@ -334,6 +334,10 @@ public class RunPodPodsProvider(string apiKey, RunPodPodPlan plan) : ICloudInsta
     /// The request is never cancelled once sent, since a pod RunPod creates bills and losing its ID would leave it running.</summary>
     public async Task<string> CreatePodAsync(CancellationToken cancel = default)
     {
+        if (string.IsNullOrWhiteSpace(plan.TemplateId) && !string.IsNullOrWhiteSpace(plan.ImageName))
+        {
+            await ImageRegistry.ThrowIfMissingAsync(CloudApiClient.Http, plan.ImageName, "RunPod", cancel);
+        }
         string dataCenterId = plan.DataCenterId;
         if (!string.IsNullOrWhiteSpace(plan.NetworkVolumeId))
         {
