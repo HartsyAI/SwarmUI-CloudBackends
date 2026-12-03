@@ -19,7 +19,7 @@ The worker repository publishes one ready-made image, so you can try the idea be
 |---|---|
 | `kalebbroo/swarmui-worker-runpod:2.0.0-comfyui-postrender` | The [PostRender](https://github.com/HellerCommaA/SwarmUI-PostRender) extension and the ProPost nodes it drives: film grain, vignette and LUTs. Install PostRender on your SwarmUI as well. |
 
-Paste it as the container image where the guide for your provider asks for the worker image (for a RunPod endpoint, the template's container image; for a pod, the card's image field).
+Paste it as the container image where the guide for your provider asks for the worker image (for a RunPod endpoint, the template's container image; for a pod, the card's image field, where it is in the suggestions).
 
 ## Build your own
 
