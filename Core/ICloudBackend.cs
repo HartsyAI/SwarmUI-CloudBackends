@@ -10,7 +10,7 @@ public interface ICloudBackend
     string CloudProviderName { get; }
 
     /// <summary>User ID of the user this backend belongs to. Every cloud backend is per-user: it runs on its owner's API key, and refuses other users' generations.</summary>
-    string OwnerUserId { get; }
+    string OwnerUserId { get; set; }
 
     /// <summary>True if this backend's provider was built with the given API key. Used to detect key rotation, never to reveal the key.</summary>
     bool IsUsingApiKey(string apiKey);

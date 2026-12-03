@@ -1,12 +1,9 @@
-using System.Collections.Concurrent;
-using System.Net.Http;
 using FreneticUtilities.FreneticDataSyntax;
 using FreneticUtilities.FreneticExtensions;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Backends;
 using SwarmUI.Core;
-using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
@@ -35,9 +32,6 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>The active provider, created in Init (and rebuilt on API key rotation).</summary>
     public ICloudProvider Provider;
-
-    /// <summary>Shared client for this extension's own calls to worker gateways (TLS to Vast goes through the relay).</summary>
-    public static readonly HttpClient HttpClient = NetworkBackendUtils.MakeHttpClient();
 
     /// <summary>Model metadata known for this endpoint, per subtype, or null before it has ever been learned.</summary>
     public ConcurrentDictionary<string, Dictionary<string, JObject>> RemoteModels = null;
@@ -88,17 +82,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         public int StartupTimeoutSec = 900;
     }
 
-    /// <summary>Longest a single lease may last, in seconds. RunPod shortens it to fit the endpoint's execution timeout.</summary>
-    public const int MaxLeaseSeconds = 3600;
-
-    /// <summary>How often to poll while waiting for a worker, in milliseconds.</summary>
-    public const int PollIntervalMs = 2000;
-
     /// <summary>Returns the subclass's settings cast to <see cref="BaseSettings"/>.</summary>
     public abstract BaseSettings BaseConfig { get; }
 
-    /// <summary><see cref="BaseSettings.MaxWorkers"/>, within sane bounds and the provider's own limit.</summary>
-    public int MaxWorkers => Math.Clamp(Math.Min(BaseConfig.MaxWorkers, Provider?.WorkerLimit() ?? int.MaxValue), 1, 64);
+    /// <summary><see cref="BaseSettings.MaxWorkers"/>, within sane bounds.</summary>
+    public int MaxWorkers => Math.Clamp(BaseConfig.MaxWorkers, 1, 64);
 
     /// <summary>What a new lease asks for, from the current settings. The startup grace follows the startup timeout, since the worker must wait long enough for this side to attach and for its own backend to load.</summary>
     public LeaseRequest MakeLeaseRequest()
@@ -107,9 +95,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             IdleSeconds = Math.Clamp(BaseConfig.IdleSeconds, 5, 3600),
             StartupGraceSeconds = Math.Clamp(BaseConfig.StartupTimeoutSec, 60, 3600),
-            MaxLeaseSeconds = MaxLeaseSeconds,
-            StartupTimeoutSec = Math.Max(30, BaseConfig.StartupTimeoutSec),
-            PollIntervalMs = PollIntervalMs
+            StartupTimeoutSec = Math.Max(30, BaseConfig.StartupTimeoutSec)
         };
     }
 
@@ -178,7 +164,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// Refusal reasons are restored afterwards, so asking other backends never leaves theirs on a request they were never offered.</summary>
     bool LocalBackendCanServe(T2IParamInput input)
     {
-        string model = GetModelFromInput(input);
+        string model = input.Get(T2IParamTypes.Model)?.Name;
         HashSet<string> reasons = [.. input.RefusalReasons];
         try
         {
@@ -355,9 +341,9 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             await RefreshProviderIfKeyChangedAsync();
             provider = Provider ?? throw new SwarmReadableErrorException("This cloud backend is shutting down.");
             worker = await provider.AcquireWorkerAsync(MakeLeaseRequest(), linked.Token);
-            WorkerSlot slot = new() { Worker = worker, Provider = provider, ConnectUrl = await provider.GetConnectUrlAsync(worker) };
+            WorkerSlot slot = new() { Worker = worker, Provider = provider, ConnectUrl = provider.GetConnectUrl(worker) };
             await WaitForWorkerBackendsLoadedAsync(slot, provider);
-            slot.Child = CloudChildBackend.Attach(this, slot.ConnectUrl, $"[{provider.ProviderName} worker {worker.WorkerId}] Cloud Serverless", BaseConfig.StartupTimeoutSec, worker.Token is null ? null : $"Bearer {worker.Token}");
+            slot.Child = CloudChildBackend.Attach(this, slot.ConnectUrl, $"[{provider.ProviderName} worker {worker.WorkerId}] Cloud Serverless", BaseConfig.StartupTimeoutSec, worker.Token);
             slot.NextLeaseCheckTick = Environment.TickCount64 + 15_000;
             bool added = false;
             await SlotLock.WaitAsync(CancellationToken.None);
@@ -402,7 +388,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>Finds a mirrored backend to hand this request to, leasing another worker if every current one is busy and there is room. While a new worker is starting, a current worker that frees up first takes the request instead.
     /// Interrupting the generation withdraws a lease still waiting for a worker; a spare lease still starting when this ends is left to finish in the background, withdrawn or kept as a slot if a worker was already assigned.
-    /// An idle worker that refuses the request will keep refusing it, so after 30s the reason is reported instead of waiting out the timeout. If the provider holds all the workers it can, the request waits for one of them.</summary>
+    /// An idle worker that refuses the request will keep refusing it, so after 30s the reason is reported instead of waiting out the timeout.</summary>
     async Task<T2IBackendAccess> ClaimGeneratorAsync(T2IParamInput input)
     {
         LeaseRequest request = MakeLeaseRequest();
@@ -431,21 +417,14 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 }
                 else if (acquiring is not null && acquiring.IsCompleted)
                 {
-                    try
-                    {
-                        await acquiring;
-                    }
-                    catch (WorkerLimitReachedException ex)
-                    {
-                        Logs.Debug($"[{CloudProviderName}] {ex.Message}");
-                    }
+                    await acquiring;
                     acquiring = null;
                 }
                 else if (acquiring is null && Slots.Length == 0 && PendingAcquires == 0)
                 {
                     throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} could not get a worker for this request.");
                 }
-                await Task.Delay(request.PollIntervalMs, withdraw.Token);
+                await Task.Delay(ICloudProvider.PollIntervalMs, withdraw.Token);
             }
             throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} had no worker able to take this request within {request.StartupTimeoutSec}s.");
         }
@@ -565,11 +544,6 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>The work behind <see cref="OnTick"/>. One worker's unexpected failure is logged and does not stop the others being checked.</summary>
     async Task MaintainSlotsAsync()
     {
-        ICloudProvider provider = Provider;
-        if (provider is null)
-        {
-            return;
-        }
         long now = Environment.TickCount64;
         foreach (WorkerSlot slot in Slots)
         {
@@ -638,14 +612,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             JObject session = await CallWorkerAPI(slot, "GetNewSession", [], timeoutSeconds);
             worker.SessionId = session["session_id"]?.ToString();
         }
-        body = (JObject)body.DeepClone();
         if (apiPath != "GetNewSession")
         {
             body["session_id"] = worker.SessionId;
         }
         string url = $"{slot.ConnectUrl}/API/{apiPath}";
-        using CancellationTokenSource cancel = Utilities.TimedCancel(TimeSpan.FromSeconds(Math.Max(1, timeoutSeconds)));
-        JObject result = await HttpClient.PostJson(url, body, worker.Token is null ? null : req => req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", worker.Token), cancel.Token);
+        using CancellationTokenSource cancel = Utilities.TimedCancel(TimeSpan.FromSeconds(timeoutSeconds));
+        JObject result = await CloudApiClient.Http.PostJson(url, body, req => req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", worker.Token), cancel.Token);
         if (result.TryGetValue("error_id", out JToken errorId))
         {
             if (errorId.ToString() == "invalid_session_id" && !retriedSession)
@@ -769,7 +742,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 }
             }
             await RenewQuietlyAsync(slot);
-            await Task.Delay(request.PollIntervalMs, Program.GlobalProgramCancel);
+            await Task.Delay(ICloudProvider.PollIntervalMs, Program.GlobalProgramCancel);
         }
         throw new SwarmReadableErrorException($"{CloudProviderName} worker {slot.Worker.WorkerId} did not bring up a usable backend within {request.StartupTimeoutSec}s{(lastError is null ? "." : $" (last error: {lastError}).")}");
     }
@@ -978,15 +951,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 continue;
             }
             Dictionary<string, JObject> models = [];
-            foreach (JToken file in response["files"] as JArray ?? [])
+            foreach (JObject file in (response["files"] as JArray ?? []).OfType<JObject>())
             {
-                JObject meta = file is JObject obj ? (JObject)obj.DeepClone() : new JObject { ["name"] = file.ToString() };
-                string name = meta["name"]?.ToString();
-                if (string.IsNullOrWhiteSpace(name))
+                string name = file["name"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(name))
                 {
-                    continue;
+                    models[name] = file;
                 }
-                models[name] = WithModelDefaults(meta, name);
             }
             listing[subtype] = models;
         }
@@ -1021,7 +992,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     throw new SwarmReadableErrorException("This cloud backend is shutting down.");
                 }
-                await Task.Delay(request.PollIntervalMs, Program.GlobalProgramCancel);
+                await Task.Delay(ICloudProvider.PollIntervalMs, Program.GlobalProgramCancel);
             }
             throw new SwarmReadableErrorException($"{CloudProviderName} had no worker for model discovery within {request.StartupTimeoutSec}s.");
         }
@@ -1082,7 +1053,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         JArray findings = await provider.CheckEndpointAsync(MakeLeaseRequest(), MaxWorkers, cancel);
         if (BaseConfig.IdleSeconds < 30)
         {
-            findings.Add(new JObject { ["level"] = "warning", ["message"] = $"Idle Seconds is {BaseConfig.IdleSeconds}; workers will often shut down between generations and cold-start again." });
+            findings.Add(ICloudProvider.Finding("warning", $"Idle Seconds is {BaseConfig.IdleSeconds}; workers will often shut down between generations and cold-start again."));
         }
         return findings;
     }
@@ -1109,16 +1080,5 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         using T2IBackendAccess access = await ClaimGeneratorAsync(user_input);
         await access.Backend.GenerateLive(user_input, batchId, takeOutput);
-    }
-
-    /// <summary>The main model a request names, or null.</summary>
-    static string GetModelFromInput(T2IParamInput input)
-    {
-        if (input is null)
-        {
-            return null;
-        }
-        object model = input.Get(T2IParamTypes.Model);
-        return model is T2IModel typed ? typed.Name : model as string;
     }
 }

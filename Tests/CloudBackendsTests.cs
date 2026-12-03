@@ -4,7 +4,6 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using Hartsy.Extensions.CloudBackends.Core;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Hartsy.Extensions.CloudBackends.Providers.VastAI;
@@ -167,35 +166,23 @@ public class RunPodLeaseTests
         Assert.That(worker.LeaseId, Is.EqualTo("job1"));
     }
 
-    /// <summary>The version 1 worker's exact answer to the lease action (rp_handler.py on RunPod-Worker-SwarmUI 1.x).</summary>
-    static JObject Version1Refusal() => new()
-    {
-        ["success"] = false,
-        ["error"] = "Unknown action: lease",
-        ["available_actions"] = new JArray("wakeup", "ready", "health", "keepalive", "shutdown")
-    };
-
     [Test]
-    public void RecognizesTheVersion1WorkerAnsweringALease()
+    public void TellsUsersOfAnOldImageToUpdateIt()
     {
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(Version1Refusal()), Is.True);
-        // Aggregated plain-job output is one object; aggregated streaming output an array of chunks.
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(RunPodServerlessProvider.EndedOutput(new JObject { ["status"] = "COMPLETED", ["output"] = Version1Refusal() })), Is.True);
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(RunPodServerlessProvider.EndedOutput(new JObject { ["status"] = "COMPLETED", ["output"] = new JArray(Version1Refusal()) })), Is.True);
-        // A version 2 refusal, or an unknown action from some other image, is not the version 1 worker.
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(new JObject { ["success"] = false, ["error"] = "busy", ["error_id"] = "lease_busy" }), Is.False);
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(new JObject { ["success"] = false, ["error"] = "Unknown action: lease", ["available_actions"] = new JArray("run") }), Is.False);
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(Lease()), Is.False);
-        Assert.That(RunPodServerlessProvider.IsVersion1Refusal(null), Is.False);
-        // RunPod fails such a job and may keep only the error text (seen live on a version 1 endpoint).
-        Assert.That(RunPodServerlessProvider.IsVersion1JobError("Unknown action: lease"), Is.True);
-        Assert.That(RunPodServerlessProvider.IsVersion1JobError("{'success': False, 'error': 'Unknown action: lease', 'available_actions': ['wakeup']}"), Is.True);
-        Assert.That(RunPodServerlessProvider.IsVersion1JobError("Unknown action 'lease'. This worker supports 'lease' and 'health'."), Is.False);
-        // A version 2 worker refusing a version 1 wakeup: RunPod keeps only the text.
-        Assert.That(RunPodServerlessProvider.IsVersion2WakeupRefusal("Unknown action 'wakeup'. This worker supports 'lease' and 'health'."), Is.True);
-        Assert.That(RunPodServerlessProvider.IsVersion2WakeupRefusal("Unknown action: lease"), Is.False);
-        Assert.That(RunPodServerlessProvider.IsVersion2WakeupRefusal(null), Is.False);
-        Assert.That(RunPodServerlessProvider.IsVersion1JobError(null), Is.False);
+        // The version 1 worker's answer to the lease action (rp_handler.py on RunPod-Worker-SwarmUI 1.x), as each shape RunPod may report it in.
+        JObject refusal = new() { ["success"] = false, ["error"] = "Unknown action: lease", ["available_actions"] = new JArray("wakeup", "keepalive") };
+        Assert.That(() => RunPodServerlessProvider.ToWorker("job1", refusal), Throws.TypeOf<SwarmReadableErrorException>().With.Message.Contains("too old"));
+        foreach (JObject job in new JObject[]
+        {
+            new() { ["error"] = "Unknown action: lease" },
+            new() { ["error"] = null, ["output"] = refusal.DeepClone() },
+            new() { ["output"] = new JArray(refusal.DeepClone()) }
+        })
+        {
+            Assert.That(RunPodServerlessProvider.DescribeEndedJob("job1", "FAILED", job).Message, Does.Contain("too old"));
+        }
+        Assert.That(RunPodServerlessProvider.DescribeEndedJob("job1", "FAILED", new JObject { ["error"] = "out of memory" }).Message, Does.EndWith(": out of memory"));
+        Assert.That(RunPodServerlessProvider.DescribeEndedJob("job1", "CANCELLED", []).Message, Does.EndWith("ready."));
     }
 
     [Test]
@@ -217,19 +204,6 @@ public class RunPodLeaseTests
         Assert.That(RunPodServerlessProvider.AllowsCudaBelow(null, "", 13.0), Is.True);
         Assert.That(RunPodServerlessProvider.AllowsCudaBelow(new JArray(), "13.0", 13.0), Is.False);
         Assert.That(RunPodServerlessProvider.AllowsCudaBelow(new JArray(), "12.8", 13.0), Is.True);
-    }
-
-    [Test]
-    public void KeepsAVersion1WorkerAliveLikeCloudBackends1()
-    {
-        DateTime now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        // 120s windows: top up only once less than 60s is left.
-        Assert.That(RunPodServerlessProvider.KeepaliveDue(now.AddSeconds(61), 120, now), Is.False);
-        Assert.That(RunPodServerlessProvider.KeepaliveDue(now.AddSeconds(59), 120, now), Is.True);
-        Assert.That(RunPodServerlessProvider.KeepaliveDue(now.AddSeconds(-5), 120, now), Is.True);
-        // Queued keepalives run back to back, so a top-up adds a window after the queued ones; a lapsed one starts now.
-        Assert.That(RunPodServerlessProvider.ExtendKeepalive(now.AddSeconds(50), 120, now), Is.EqualTo(now.AddSeconds(170)));
-        Assert.That(RunPodServerlessProvider.ExtendKeepalive(now.AddSeconds(-5), 120, now), Is.EqualTo(now.AddSeconds(120)));
     }
 
     [Test]
@@ -257,11 +231,27 @@ public class RunPodPodTests
     public void OnlyTriesGpusAvailableWhereTheVolumeIs()
     {
         // The real catalog at the time this was found: the five cheapest GPUs were all outside EU-RO-1.
-        JArray catalog = [Gpu("NVIDIA RTX A4000", 0.25, "LOW", "EUR-IS-1"), Gpu("NVIDIA RTX A5000", 0.27, "LOW", "CA-MTL-1"), Gpu("NVIDIA RTX A6000", 0.53, "LOW"),
+        JObject[] catalog = [Gpu("NVIDIA RTX A4000", 0.25, "LOW", "EUR-IS-1"), Gpu("NVIDIA RTX A5000", 0.27, "LOW", "CA-MTL-1"), Gpu("NVIDIA RTX A6000", 0.53, "LOW"),
             Gpu("NVIDIA RTX PRO 4000 Blackwell", 0.57, "LOW", "EU-RO-1"), Gpu("NVIDIA GeForce RTX 4090", 0.74, "MEDIUM", "EU-RO-1", "EUR-IS-1"), Gpu("NVIDIA H100", 2.89, "NONE", "EU-RO-1")];
         Assert.That(RunPodPodsProvider.OrderGpuCandidates(catalog, "SECURE", "EU-RO-1"), Is.EqualTo(new[] { "NVIDIA RTX PRO 4000 Blackwell", "NVIDIA GeForce RTX 4090" }));
         Assert.That(RunPodPodsProvider.OrderGpuCandidates(catalog, "SECURE", ""), Is.EqualTo(new[] { "NVIDIA RTX A4000", "NVIDIA RTX A5000", "NVIDIA RTX A6000", "NVIDIA RTX PRO 4000 Blackwell", "NVIDIA GeForce RTX 4090" }));
         Assert.That(RunPodPodsProvider.OrderGpuCandidates(catalog, "SECURE", "US-KS-2"), Is.Empty);
+    }
+
+    [Test]
+    public void DataCenterStockOverridesGpuCatalog()
+    {
+        // As seen live: the GPU catalog said the PRO 4000 was NONE and left the 4090 out of EU-RO-1, while the data center catalog had both in stock there, and RunPod placed them.
+        JObject[] catalog = [Gpu("NVIDIA RTX 2000 Ada Generation", 0.24, "LOW", "EU-RO-1"), Gpu("NVIDIA RTX PRO 4000 Blackwell", 0.57, "NONE"), Gpu("NVIDIA GeForce RTX 4090", 0.89, "LOW", "US-TX-3")];
+        JObject[] dataCenters =
+        [
+            new() { ["id"] = "EU-RO-1", ["gpuAvailability"] = new JArray(new JObject { ["id"] = "NVIDIA RTX PRO 4000 Blackwell", ["availability"] = "LOW" }, new JObject { ["id"] = "NVIDIA GeForce RTX 4090", ["availability"] = "LOW" }) },
+            new() { ["id"] = "US-TX-3", ["gpuAvailability"] = new JArray(new JObject { ["id"] = "NVIDIA GeForce RTX 4090", ["availability"] = "HIGH" }) }
+        ];
+        List<JObject> merged = RunPodPodsProvider.ApplyDataCenterStock(catalog, dataCenters);
+        Assert.That(RunPodPodsProvider.OrderGpuCandidates(merged, "SECURE", "EU-RO-1"), Is.EqualTo(new[] { "NVIDIA RTX PRO 4000 Blackwell", "NVIDIA GeForce RTX 4090" }));
+        Assert.That(merged[0]["availability"]?.ToString(), Is.EqualTo("NONE"));
+        Assert.That(merged[2]["availability"]?.ToString(), Is.EqualTo("HIGH"));
     }
 }
 
@@ -555,10 +545,10 @@ public class SettingsDerivationTests
     [Test]
     public void LeaseEndsBeforeTheEndpointTimeout()
     {
-        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(0, 3600), Is.EqualTo(3600));
-        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(7200, 3600), Is.EqualTo(3600));
-        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(1800, 3600), Is.EqualTo(1500));
-        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(200, 3600), Is.EqualTo(60));
+        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(0), Is.EqualTo(3600));
+        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(7200), Is.EqualTo(3600));
+        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(1800), Is.EqualTo(1500));
+        Assert.That(RunPodServerlessProvider.LeaseSecondsFor(200), Is.EqualTo(60));
     }
 
     [Test]
@@ -571,7 +561,7 @@ public class SettingsDerivationTests
             new JObject { ["gpu_name"] = "RTX 3090", ["gpu_ram"] = 24576.0, ["dph_total"] = 0.25 },
             new JObject { ["gpu_name"] = null, ["dph_total"] = 0.01 }
         ];
-        JArray gpus = VastAIInstanceProvider.GroupOffersByGpu(offers);
+        List<JObject> gpus = VastAIInstanceProvider.GroupOffersByGpu(offers);
         Assert.That(gpus.Count, Is.EqualTo(2));
         Assert.That(gpus[0]["name"]?.ToString(), Is.EqualTo("RTX 3090"));
         Assert.That((double)gpus[0]["min_price"], Is.EqualTo(0.20));
@@ -594,6 +584,19 @@ public class SettingsDerivationTests
         // The card gives each user's child a unique name; a non-blank default would let users share one machine.
         Assert.That(new RunPodPodsBackend.Settings().PodName, Is.Empty);
         Assert.That(new VastAIInstanceBackend.Settings().Label, Is.Empty);
+    }
+
+    [Test]
+    public void CardTextReachesTheChildTrimmed()
+    {
+        CloudBackendsBackend.Settings card = new() { RunPodPods_PodId = " abc123 ", RunPodPods_GpuCount = 4, RunPodPods_DeleteOnStop = false };
+        RunPodPodsBackend.Settings child = (RunPodPodsBackend.Settings)CloudBackendsBackend.BuildChildSettings(card, CloudBackendsBackend.ProviderByPrefix("RunPodPods_"));
+        Assert.That(child.PodId, Is.EqualTo("abc123"));
+        Assert.That(child.NetworkVolumeId, Is.Empty);
+        Assert.That(child.ImageName, Is.EqualTo(CloudBackendTypes.DefaultRunPodImage));
+        Assert.That(child.VolumeMountPath, Is.EqualTo("/runpod-volume"));
+        Assert.That(child.GpuCount, Is.EqualTo(4));
+        Assert.That(child.DeleteOnStop, Is.False);
     }
 
     [Test]

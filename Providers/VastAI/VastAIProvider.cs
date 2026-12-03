@@ -1,11 +1,8 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text;
 using Hartsy.Extensions.CloudBackends.Core;
 using Newtonsoft.Json.Linq;
-using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.Utils;
 
@@ -27,20 +24,16 @@ public class VastApiException(int status, string message) : SwarmReadableErrorEx
 /// Every request made with a session adds a full lifetime to its expiry, so renewal happens only when less than half a lifetime remains. Once renewal stops the session expires, the worker revokes the token, and Vast scales the worker down.</summary>
 public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
 {
-    /// <summary>Client for Vast's control plane (system trust store).</summary>
-    static readonly HttpClient Http = NetworkBackendUtils.MakeHttpClient();
+    /// <summary>Vast's console API, with the account key.</summary>
+    readonly CloudApiClient ConsoleApi = new("VastAI", "https://console.vast.ai", apiKey, (status, _) => status is 401 or 403
+        ? new SwarmReadableErrorException("Vast.ai rejected the API key (401/403). Check your key in User Settings, API Keys.")
+        : null);
 
     /// <summary>Vast's serverless routing base URL.</summary>
     const string RouteBase = "https://run.vast.ai";
 
-    /// <summary>Vast's console API base URL.</summary>
-    const string ConsoleBase = "https://console.vast.ai";
-
     /// <summary>Load one session represents. Matches the worker's calibration (lease_controller.SESSION_COST).</summary>
     public const int SessionCost = 100;
-
-    /// <summary>The lease protocol this extension speaks.</summary>
-    public const int RequiredProtocol = 2;
 
     /// <summary>Shortest session lifetime used, in seconds. Renewals happen at most every 15s and only once half a lifetime
     /// (+15s) remains, so a shorter lifetime could lapse between renewals and cut off a running generation.</summary>
@@ -65,7 +58,6 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     {
         await ResolveEndpointKeyAsync(cancel);
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec);
-        int pollMs = Math.Clamp(request.PollIntervalMs, 1000, 15000);
         int requestIdx = 0;
         string lastStatus = null;
         while (DateTime.UtcNow < deadline)
@@ -82,7 +74,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
                     Logs.Info($"{Tag} Waiting for a worker on endpoint '{endpointName}' (engine status: {status})...");
                     lastStatus = status;
                 }
-                await Task.Delay(pollMs, cancel);
+                await Task.Delay(ICloudProvider.PollIntervalMs, cancel);
                 continue;
             }
             int lifetime = Math.Max(request.IdleSeconds, MinSessionLifetime);
@@ -90,7 +82,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
             if (session is null)
             {
                 requestIdx = 0;
-                await Task.Delay(pollMs, cancel);
+                await Task.Delay(ICloudProvider.PollIntervalMs, cancel);
                 continue;
             }
             CloudWorkerInfo worker = new()
@@ -101,7 +93,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
             };
             try
             {
-                JObject lease = await LeaseCallAsync(workerUrl, worker, Program.GlobalProgramCancel);
+                JObject lease = await LeaseCallAsync(worker, Program.GlobalProgramCancel);
                 ApplyLease(worker, lease);
                 await RefreshExpirationAsync(worker, CancellationToken.None);
                 Logs.Info($"{Tag} Session {worker.LeaseId} holds worker {worker.WorkerId}.");
@@ -145,7 +137,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     }
 
     /// <summary>Calls the worker's /lease route through the session, which also extends the session by one lifetime.</summary>
-    async Task<JObject> LeaseCallAsync(string workerUrl, CloudWorkerInfo worker, CancellationToken cancel)
+    async Task<JObject> LeaseCallAsync(CloudWorkerInfo worker, CancellationToken cancel)
     {
         JObject envelope = new()
         {
@@ -153,7 +145,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
             ["session_id"] = worker.LeaseId,
             ["payload"] = new JObject { ["session_id"] = worker.LeaseId }
         };
-        using HttpResponseMessage response = await VastTls.Http.PostAsync($"{workerUrl.TrimEnd('/')}/lease", Json(envelope), cancel);
+        using HttpResponseMessage response = await VastTls.Http.PostAsync($"{SessionUrl(worker)}/lease", Json(envelope), cancel);
         return await ReadJsonAsync(response, "lease");
     }
 
@@ -167,14 +159,13 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
         int protocol = lease["protocol"]?.Value<int>() ?? 0;
         string publicUrl = lease["public_url"]?.ToString();
         string token = lease["token"]?.ToString();
-        if (protocol < RequiredProtocol || string.IsNullOrWhiteSpace(publicUrl) || string.IsNullOrWhiteSpace(token))
+        if (protocol < ICloudProvider.RequiredProtocol || string.IsNullOrWhiteSpace(publicUrl) || string.IsNullOrWhiteSpace(token))
         {
             throw new SwarmReadableErrorException("The Vast.ai worker image is too old for this version of Cloud Backends. Use an image built from kalebbroo/swarmui-worker-vast.");
         }
         worker.PublicUrl = publicUrl.TrimEnd('/');
         worker.Token = token;
         worker.WorkerId = lease["worker_id"]?.ToString();
-        worker.Protocol = protocol;
     }
 
     /// <summary>Reads the session's current expiry from the worker without extending it.</summary>
@@ -195,7 +186,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     /// <summary>The PyWorker's own base URL, from the session's grant.</summary>
     static string SessionUrl(CloudWorkerInfo worker)
     {
-        return (worker.SessionAuth?["url"]?.ToString() ?? throw new SwarmReadableErrorException("Vast.ai session has no worker URL.")).TrimEnd('/');
+        return worker.SessionAuth["url"].ToString().TrimEnd('/');
     }
 
     /// <inheritdoc/>
@@ -239,7 +230,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
             {
                 return;
             }
-            await LeaseCallAsync(SessionUrl(worker), worker, cancel);
+            await LeaseCallAsync(worker, cancel);
             await RefreshExpirationAsync(worker, cancel);
             Logs.Debug($"{Tag} Renewed session {worker.LeaseId}.");
         }
@@ -269,13 +260,9 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     /// <remarks>Ending the session is bounded to 20s, since Stop, key changes and shutdown wait for it. An undelivered end only means the session expires on its own within one lifetime.</remarks>
     public async Task ReleaseLeaseAsync(CloudWorkerInfo worker)
     {
-        if (Relays.TryRemove(worker.LeaseId ?? "", out VastTlsRelay relay))
+        if (Relays.TryRemove(worker.LeaseId, out VastTlsRelay relay))
         {
             await relay.DisposeAsync();
-        }
-        if (worker.LeaseId is null || worker.SessionAuth is null)
-        {
-            return;
         }
         try
         {
@@ -291,10 +278,9 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     }
 
     /// <inheritdoc/>
-    public Task<string> GetConnectUrlAsync(CloudWorkerInfo worker)
+    public string GetConnectUrl(CloudWorkerInfo worker)
     {
-        VastTlsRelay relay = Relays.GetOrAdd(worker.LeaseId, _ => new VastTlsRelay(worker.PublicUrl));
-        return Task.FromResult(relay.LocalUrl);
+        return Relays.GetOrAdd(worker.LeaseId, _ => new VastTlsRelay(worker.PublicUrl)).LocalUrl;
     }
 
     /// <inheritdoc/>
@@ -310,11 +296,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     /// <inheritdoc/>
     public async Task ValidateAsync(CancellationToken cancel = default)
     {
-        if (string.IsNullOrWhiteSpace(endpointName))
-        {
-            throw new SwarmReadableErrorException("No Vast.ai endpoint name is set. Set 'EndpointId' in the backend settings to your serverless endpoint's name.");
-        }
-        await ConsoleApiAsync(HttpMethod.Get, "/api/v0/users/current/", cancel);
+        await ConsoleApi.ApiAsync(HttpMethod.Get, "/api/v0/users/current/", null, cancel);
         await ResolveEndpointKeyAsync(cancel);
     }
 
@@ -329,33 +311,27 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
         double inactivity = endpoint["inactivity_timeout"]?.Value<double>() ?? 0;
         if (minLoad > 0)
         {
-            findings.Add(Finding("error", $"The endpoint's Min Load is {minLoad}, which keeps a worker running at all times. Set it to 0 so the endpoint can scale to zero."));
+            findings.Add(ICloudProvider.Finding("error", $"The endpoint's Min Load is {minLoad}, which keeps a worker running at all times. Set it to 0 so the endpoint can scale to zero."));
         }
         if (inactivity <= 0)
         {
-            findings.Add(Finding("warning", "The endpoint has no Inactivity Timeout, so it never scales all the way to zero. Set one (e.g. 300 seconds)."));
+            findings.Add(ICloudProvider.Finding("warning", "The endpoint has no Inactivity Timeout, so it never scales all the way to zero. Set one (e.g. 300 seconds)."));
         }
         if (coldWorkers > 0)
         {
-            findings.Add(Finding("warning", $"The endpoint keeps {coldWorkers} stopped (cold) worker(s), which bill for storage while idle. Set Min Workers to 0 unless you want faster cold starts."));
+            findings.Add(ICloudProvider.Finding("warning", $"The endpoint keeps {coldWorkers} stopped (cold) worker(s), which bill for storage while idle. Set Min Workers to 0 unless you want faster cold starts."));
         }
         if (endpointMax > 0 && endpointMax < maxWorkers)
         {
-            findings.Add(Finding("warning", $"Max Workers is {maxWorkers}, but the endpoint allows only {endpointMax}. Scaling will stop at {endpointMax}."));
+            findings.Add(ICloudProvider.Finding("warning", $"Max Workers is {maxWorkers}, but the endpoint allows only {endpointMax}. Scaling will stop at {endpointMax}."));
         }
         return findings;
-    }
-
-    /// <summary>Builds one validation finding.</summary>
-    static JObject Finding(string level, string message)
-    {
-        return new JObject { ["level"] = level, ["message"] = message };
     }
 
     /// <summary>Asks the serverless engine for a worker. Returns the signed grant, which is empty while none is ready. Sends the key as the official client does, both as a Bearer token and a query parameter.</summary>
     async Task<JObject> RouteAsync(int requestIdx, CancellationToken cancel)
     {
-        string key = EndpointApiKey ?? apiKey;
+        string key = EndpointApiKey;
         JObject payload = new()
         {
             ["endpoint"] = endpointName,
@@ -364,7 +340,7 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
             ["request_idx"] = requestIdx,
             ["replay_timeout"] = 60.0
         };
-        using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () =>
+        using HttpResponseMessage response = await HttpRetry.SendAsync(CloudApiClient.Http, () =>
         {
             HttpRequestMessage request = new(HttpMethod.Post, $"{RouteBase}/route/?api_key={Uri.EscapeDataString(key)}") { Content = Json(payload) };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
@@ -381,9 +357,8 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
     /// <remarks>Only the fields the dropdown needs are returned, since each entry also carries the endpoint's own API key.</remarks>
     public async Task<JArray> ListEndpointsAsync(CancellationToken cancel)
     {
-        JToken result = await ConsoleApiAsync(HttpMethod.Get, "/api/v0/endptjobs/", cancel);
         JArray endpoints = [];
-        foreach (JObject endpoint in (result?["results"] as JArray ?? result as JArray ?? []).OfType<JObject>())
+        foreach (JObject endpoint in await EndpointRowsAsync(cancel))
         {
             string name = endpoint["endpoint_name"]?.ToString();
             if (!string.IsNullOrWhiteSpace(name))
@@ -394,13 +369,18 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
         return endpoints;
     }
 
+    /// <summary>The account's serverless endpoints as Vast reports them, API keys included.</summary>
+    async Task<IEnumerable<JObject>> EndpointRowsAsync(CancellationToken cancel)
+    {
+        JToken result = await ConsoleApi.ApiAsync(HttpMethod.Get, "/api/v0/endptjobs/", null, cancel);
+        return (result?["results"] as JArray ?? []).OfType<JObject>();
+    }
+
     /// <summary>Finds this backend's endpoint in the account's endpoint list.</summary>
     async Task<JObject> FindEndpointAsync(CancellationToken cancel)
     {
-        JToken result = await ConsoleApiAsync(HttpMethod.Get, "/api/v0/endptjobs/", cancel);
-        JArray endpoints = result?["results"] as JArray ?? result as JArray ?? [];
         List<string> names = [];
-        foreach (JObject endpoint in endpoints.OfType<JObject>())
+        foreach (JObject endpoint in await EndpointRowsAsync(cancel))
         {
             string name = endpoint["endpoint_name"]?.ToString();
             if (!string.IsNullOrWhiteSpace(name))
@@ -424,38 +404,6 @@ public class VastAIProvider(string apiKey, string endpointName) : ICloudProvider
         }
         JObject endpoint = await FindEndpointAsync(cancel);
         EndpointApiKey = endpoint["api_key"]?.ToString() ?? apiKey;
-    }
-
-    /// <summary>Calls Vast's console REST API with the account key.</summary>
-    async Task<JToken> ConsoleApiAsync(HttpMethod method, string path, CancellationToken cancel)
-    {
-        using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () =>
-        {
-            HttpRequestMessage request = new(method, $"{ConsoleBase}{path}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            return request;
-        }, Tag, cancel);
-        string text = await response.Content.ReadAsStringAsync(cancel);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            throw new SwarmReadableErrorException("Vast.ai rejected the API key (401/403). Check your key in User Settings, API Keys.");
-        }
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new SwarmReadableErrorException($"Vast.ai API {path} failed ({(int)response.StatusCode}): {text[..Math.Min(text.Length, 300)]}");
-        }
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-        try
-        {
-            return JToken.Parse(text);
-        }
-        catch (Newtonsoft.Json.JsonException)
-        {
-            return null;
-        }
     }
 
     /// <summary>JSON request content.</summary>

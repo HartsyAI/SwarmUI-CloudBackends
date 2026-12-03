@@ -58,7 +58,7 @@ public static class VastTls
     /// <summary>Loads <see cref="RootPem"/>, refusing it if its fingerprint is not <see cref="RootSha256"/>.</summary>
     static X509Certificate2 LoadRoot()
     {
-        X509Certificate2 cert = X509Certificate2.CreateFromPem(RootPem.Replace("\n        ", "\n"));
+        X509Certificate2 cert = X509Certificate2.CreateFromPem(RootPem);
         string fingerprint = Convert.ToHexString(SHA256.HashData(cert.RawData));
         if (fingerprint != RootSha256)
         {

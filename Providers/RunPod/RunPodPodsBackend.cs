@@ -1,9 +1,6 @@
-﻿using FreneticUtilities.FreneticDataSyntax;
-using Hartsy.Extensions.CloudBackends;
-using Hartsy.Extensions.CloudBackends.Core;
+﻿using Hartsy.Extensions.CloudBackends.Core;
 using SwarmUI.Accounts;
 using SwarmUI.Core;
-using SwarmUI.DataHolders;
 using SwarmUI.Utils;
 
 namespace Hartsy.Extensions.CloudBackends.Providers.RunPod;
@@ -17,10 +14,10 @@ public class RunPodPodsBackend : CloudInstanceBackendBase
         /// <summary>Existing pod to use, or blank to find or create one by <see cref="PodName"/>.</summary>
         public string PodId = "";
 
-        /// <summary>Port SwarmUI listens on inside the pod.</summary>
+        /// <summary>Port SwarmUI listens on inside the pod, exposed as http so RunPod's proxy fronts it.</summary>
         public int SwarmUIPort = 7801;
 
-        /// <summary>Stop terminates the pod instead of pausing it.</summary>
+        /// <summary>If true, releasing a pod this card found or created (Stop, a failsafe, or shutdown) terminates it; if false it is only stopped, so it can resume. A pod named in <see cref="PodId"/> is the user's own and is only ever stopped.</summary>
         public bool DeleteOnStop = true;
 
         /// <summary>Name for created pods, used to find the pod again. Always set by the card, unique per backend and user.</summary>
@@ -70,50 +67,19 @@ public class RunPodPodsBackend : CloudInstanceBackendBase
     /// <inheritdoc/>
     protected override ICloudInstanceProvider CreateProvider(string apiKey)
     {
-        Settings config = PodConfig;
-        return new RunPodPodsProvider(apiKey, new RunPodPodPlan
-        {
-            PodId = config.PodId?.Trim() ?? "",
-            PersistedId = PersistedInstanceId ?? "",
-            SwarmUIPort = config.SwarmUIPort,
-            PodName = string.IsNullOrWhiteSpace(config.PodName) ? "swarmui-cloudbackends" : config.PodName.Trim(),
-            ImageName = config.ImageName?.Trim() ?? "",
-            TemplateId = config.TemplateId?.Trim() ?? "",
-            GpuTypeId = config.GpuTypeId?.Trim() ?? "",
-            GpuCount = config.GpuCount,
-            ContainerDiskGb = config.ContainerDiskGb,
-            VolumeGb = config.VolumeGb,
-            VolumeMountPath = config.VolumeMountPath?.Trim() ?? "/runpod-volume",
-            NetworkVolumeId = config.NetworkVolumeId?.Trim() ?? "",
-            CloudType = config.CloudType,
-            DataCenterId = config.DataCenterId?.Trim() ?? "",
-            WorkerToken = WorkerToken ?? "",
-            DeleteOnStop = config.DeleteOnStop
-        });
+        return new RunPodPodsProvider(apiKey, PodConfig, PersistedInstanceId, WorkerToken);
     }
 
     /// <inheritdoc/>
     protected override string GetApiKey(User user)
     {
-        string key = user?.GetGenericData("runpod_api", "key")?.Trim();
-        if (string.IsNullOrEmpty(key))
-        {
-            throw new SwarmReadableErrorException($"RunPod API key not configured for user '{user?.UserID}'. Set it in User Settings, API Keys, RunPod.");
-        }
-        return key;
+        return CloudAccess.RequireApiKey(user, "runpod_api", "RunPod");
     }
 
     /// <inheritdoc/>
     public override void CheckPermission(Session session)
     {
-        if (session?.User is null)
-        {
-            return;
-        }
-        if (!session.User.HasPermission(CloudBackends.PermUseRunPodPods))
-        {
-            throw new SwarmReadableErrorException("You do not have permission to use RunPod GPU Pod backends.");
-        }
+        CloudAccess.RequirePermission(session, CloudBackends.PermUseRunPodPods, "RunPod GPU Pod");
     }
 
     /// <inheritdoc/>

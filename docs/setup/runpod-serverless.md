@@ -131,7 +131,7 @@ The easiest way to fill it is a short-lived pod that has the volume attached.
 
    | Setting | Value |
    |---|---|
-   | Container image | `kalebbroo/swarmui-worker-runpod:2.0.0-comfyui` (or `2.0.0-hartsyinference` for Hartsy's own backend: smaller and faster to start, but it needs CUDA 13) |
+   | Container image | `kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference` (Hartsy's own engine; it needs CUDA 13). `2.0.0-comfyui` runs ComfyUI instead. |
    | Container configuration ▸ Container disk | `30` GB for ComfyUI, `15` GB for HartsyInference |
    | Container configuration ▸ Expose HTTP ports | `7801`. Without it, SwarmUI cannot reach the worker. |
    | Endpoint type | **Queue** (the default). Not Load balancer. |

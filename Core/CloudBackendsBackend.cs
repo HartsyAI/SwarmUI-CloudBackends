@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using FreneticUtilities.FreneticDataSyntax;
 using FreneticUtilities.FreneticExtensions;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
@@ -7,7 +6,6 @@ using SwarmUI.Accounts;
 using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.DataHolders;
-using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
@@ -157,7 +155,10 @@ public class CloudBackendsBackend : AbstractT2IBackend
     Settings Config => (Settings)SettingsRaw;
 
     /// <summary>One provider section of the parent settings: its field prefix, display label, which API key it bills, whether it rents whole instances, its hidden backend type, and its setup guide in docs/setup.</summary>
-    public record ProviderDef(string Prefix, string Label, string KeyType, bool IsInstance, Func<BackendHandler.BackendType> Type, string Guide);
+    public record ProviderDef(string Prefix, string Label, string KeyType, bool IsInstance, BackendHandler.BackendType Type, string Guide);
+
+    /// <summary>Name prefix of every machine this extension creates, used to recognise its orphans.</summary>
+    public const string ManagedNamePrefix = "swarmui-cloudbackends";
 
     /// <summary>Where the setup guides are published, for the links on the card.</summary>
     public const string GuideBaseUrl = "https://github.com/HartsyAI/SwarmUI-CloudBackends/blob/main/docs/setup/";
@@ -165,10 +166,10 @@ public class CloudBackendsBackend : AbstractT2IBackend
     /// <summary>Every provider section this backend can manage, in settings-declaration order.</summary>
     public static readonly ProviderDef[] Providers =
     [
-        new("RunPodServerless_", "RunPod Serverless", "runpod_api", IsInstance: false, () => CloudBackendTypes.RunPodServerless, "runpod-serverless.md"),
-        new("RunPodPods_", "RunPod GPU Pods", "runpod_api", IsInstance: true, () => CloudBackendTypes.RunPodPods, "runpod-pods.md"),
-        new("VastAI_", "Vast.ai Serverless", "vastai_api", IsInstance: false, () => CloudBackendTypes.VastAI, "vastai-serverless.md"),
-        new("VastAIInstance_", "Vast.ai Instances", "vastai_api", IsInstance: true, () => CloudBackendTypes.VastAIInstance, "vastai-instances.md")
+        new("RunPodServerless_", "RunPod Serverless", "runpod_api", IsInstance: false, CloudBackendTypes.RunPodServerless, "runpod-serverless.md"),
+        new("RunPodPods_", "RunPod GPU Pods", "runpod_api", IsInstance: true, CloudBackendTypes.RunPodPods, "runpod-pods.md"),
+        new("VastAI_", "Vast.ai Serverless", "vastai_api", IsInstance: false, CloudBackendTypes.VastAI, "vastai-serverless.md"),
+        new("VastAIInstance_", "Vast.ai Instances", "vastai_api", IsInstance: true, CloudBackendTypes.VastAIInstance, "vastai-instances.md")
     ];
 
     /// <summary>Looks up a provider definition by its settings prefix (e.g. "RunPodPods_").</summary>
@@ -181,13 +182,6 @@ public class CloudBackendsBackend : AbstractT2IBackend
         "RunPodPods_" => Config.RunPodPods_Enabled,
         "VastAI_" => Config.VastAI_Enabled,
         "VastAIInstance_" => Config.VastAIInstance_Enabled,
-        _ => false
-    };
-
-    /// <summary>True if the given instance section keeps its machines running through a SwarmUI shutdown.</summary>
-    public bool KeepsRunningOnShutdown(ProviderDef def) => def.Prefix switch
-    {
-        "RunPodPods_" => Config.RunPodPods_KeepRunningOnShutdown,
         _ => false
     };
 
@@ -206,19 +200,18 @@ public class CloudBackendsBackend : AbstractT2IBackend
     /// <summary>Control backend only - never loads models or generates directly.</summary>
     public override IEnumerable<string> SupportedFeatures => [];
 
-    /// <summary>Copies this backend's <c>{prefix}X</c> settings values into a child settings object's matching
-    /// <c>X</c> fields, via FDS save/load, so a provider's fields only have to be declared (with the
-    /// prefix) in <see cref="Settings"/> and never hand-copied per field. The <c>{prefix}Enabled</c>
-    /// toggle is skipped - it belongs to this parent, not the child.</summary>
-    AutoConfiguration BuildChildSettings(ProviderDef def)
+    /// <summary>Copies a card's <c>{prefix}X</c> settings values into a child settings object's matching <c>X</c> fields, via FDS save/load, trimming text,
+    /// so a provider's fields are never hand-copied. The <c>{prefix}Enabled</c> toggle is skipped, since it belongs to the card, not the child.</summary>
+    internal static AutoConfiguration BuildChildSettings(AutoConfiguration card, ProviderDef def)
     {
-        FDSSection all = SettingsRaw.Save(true);
+        FDSSection all = card.Save(true);
         FDSSection stripped = new();
         foreach (string key in all.GetRootKeys().Where(k => k.StartsWith(def.Prefix) && k != $"{def.Prefix}Enabled"))
         {
-            stripped.Set(key[def.Prefix.Length..], all.GetObject(key));
+            object value = all.GetObject(key);
+            stripped.Set(key[def.Prefix.Length..], value is string text ? text.Trim() : value);
         }
-        AutoConfiguration child = Activator.CreateInstance(def.Type().SettingsClass) as AutoConfiguration;
+        AutoConfiguration child = Activator.CreateInstance(def.Type.SettingsClass) as AutoConfiguration;
         child.Load(stripped);
         return child;
     }
@@ -239,21 +232,22 @@ public class CloudBackendsBackend : AbstractT2IBackend
         ReattachKeptInstances();
     }
 
-    /// <summary>Creates, in the background, the instance backends of users whose machine an earlier run left running under Keep Running On Shutdown,
+    /// <summary>Creates, in the background, the pod backends of users whose pod an earlier run left running under Keep Running On Shutdown (which only RunPod GPU Pods has),
     /// so status, Stop and the safety stops cover it again without anyone pressing Start. Creating one only reattaches; it never starts anything.</summary>
     void ReattachKeptInstances()
     {
-        foreach (ProviderDef def in Providers.Where(d => d.IsInstance && IsProviderEnabled(d) && KeepsRunningOnShutdown(d)))
+        if (!Config.RunPodPods_Enabled || !Config.RunPodPods_KeepRunningOnShutdown)
         {
-            string typeName = def.Type().BackendClass.Name;
-            foreach (string userId in UsersWithKey(def.KeyType))
+            return;
+        }
+        ProviderDef def = ProviderByPrefix("RunPodPods_");
+        foreach (string userId in UsersWithKey(def.KeyType))
+        {
+            User user = Program.Sessions.GetUser(userId, makeNew: false);
+            if (CloudInstanceBackendBase.HasHeldInstance(user, nameof(RunPodPodsBackend), BackendData.ID))
             {
-                User user = Program.Sessions.GetUser(userId, makeNew: false);
-                if (CloudInstanceBackendBase.HasHeldInstance(user, typeName, BackendData.ID))
-                {
-                    Logs.Info($"[CloudBackends] Reattaching the {def.Label} machine that user '{userId}' kept running through the last shutdown.");
-                    _ = Utilities.RunCheckedTask(() => EnsureChildForUser(user, def), "cloud backends reattach");
-                }
+                Logs.Info($"[CloudBackends] Reattaching the {def.Label} machine that user '{userId}' kept running through the last shutdown.");
+                _ = Utilities.RunCheckedTask(() => EnsureChildForUser(user, def), "cloud backends reattach");
             }
         }
     }
@@ -305,10 +299,6 @@ public class CloudBackendsBackend : AbstractT2IBackend
     /// Core never assigns the parent of a nonreal backend, so it is set here for the routes to find a user's child. If this backend shut down meanwhile, the new child is removed since nothing would manage it.</summary>
     public async Task<AbstractT2IBackend> EnsureChildForUser(User user, ProviderDef def, bool throwWhenUnavailable = false)
     {
-        if (user is null)
-        {
-            return null;
-        }
         if (!IsProviderEnabled(def))
         {
             if (throwWhenUnavailable)
@@ -318,7 +308,7 @@ public class CloudBackendsBackend : AbstractT2IBackend
             return null;
         }
         string key = $"{user.UserID}/{def.Prefix}";
-        string apiKey = user.GetGenericData(def.KeyType, "key")?.Trim();
+        string apiKey = CloudAccess.ApiKey(user, def.KeyType);
         AbstractT2IBackend existing = GetChildFor(user.UserID, def);
         if (existing is not null && !ShouldRespawn(existing, key, apiKey))
         {
@@ -347,8 +337,8 @@ public class CloudBackendsBackend : AbstractT2IBackend
                 ErroredSince.TryRemove(key, out _);
                 await RemoveChild(existing.BackendData.ID, key);
             }
-            AutoConfiguration settings = BuildChildSettings(def);
-            string uniqueName = user.UserID == SessionHandler.LocalUserID ? $"swarmui-cloudbackends-{BackendData.ID}" : $"swarmui-cloudbackends-{BackendData.ID}-{user.UserID}";
+            AutoConfiguration settings = BuildChildSettings(SettingsRaw, def);
+            string uniqueName = user.UserID == SessionHandler.LocalUserID ? $"{ManagedNamePrefix}-{BackendData.ID}" : $"{ManagedNamePrefix}-{BackendData.ID}-{user.UserID}";
             if (settings is RunPodPodsBackend.Settings pods)
             {
                 pods.PodName = uniqueName;
@@ -358,17 +348,10 @@ public class CloudBackendsBackend : AbstractT2IBackend
                 vast.Label = uniqueName;
             }
             Logs.Info($"[CloudBackends] Spawning {def.Label} child of backend #{BackendData.ID} for user '{user.UserID}'.");
-            BackendHandler.BackendData data = Handler.AddNewNonrealBackend(def.Type(), BackendData, settings, newData =>
+            BackendHandler.BackendData data = Handler.AddNewNonrealBackend(def.Type, BackendData, settings, newData =>
             {
                 newData.AbstractBackend.Title = $"[Cloud Backends #{BackendData.ID}] {def.Label} ({user.UserID})";
-                if (newData.AbstractBackend is CloudBackendBase serverless)
-                {
-                    serverless.OwnerUserId = user.UserID;
-                }
-                else if (newData.AbstractBackend is CloudInstanceBackendBase instance)
-                {
-                    instance.OwnerUserId = user.UserID;
-                }
+                (newData.AbstractBackend as ICloudBackend).OwnerUserId = user.UserID;
                 newData.AbstractParent = BackendData;
             });
             ChildMap[key] = data.ID;

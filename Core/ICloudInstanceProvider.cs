@@ -1,3 +1,5 @@
+using Newtonsoft.Json.Linq;
+
 namespace Hartsy.Extensions.CloudBackends.Core;
 
 /// <summary>Where a started cloud instance can be reached, and what to call it.</summary>
@@ -15,8 +17,11 @@ public class CloudInstanceInfo
 
 /// <summary>A cloud provider that rents a whole instance (a pod, a VM) that stays up until stopped, unlike a serverless worker woken per request.
 /// It only drives the provider's API to get SwarmUI reachable at a URL and to shut it down again; sessions, models and generation are handled by core's <c>SwarmSwarmBackend</c>, which the backend attaches to that URL.</summary>
-public interface ICloudInstanceProvider : IDisposable
+public interface ICloudInstanceProvider
 {
+    /// <summary>How often to poll the provider while an instance starts, in milliseconds.</summary>
+    const int PollIntervalMs = 5000;
+
     /// <summary>Human-readable provider name shown in logs and titles.</summary>
     string ProviderName { get; }
 
@@ -30,16 +35,19 @@ public interface ICloudInstanceProvider : IDisposable
 
     /// <summary>Starts (or creates, or resumes) the instance and returns once its SwarmUI is reachable.
     /// May block for minutes on a cold start.</summary>
-    Task<CloudInstanceInfo> StartInstanceAsync(int maxWaitSeconds, int pollIntervalMs, CancellationToken cancel = default);
+    Task<CloudInstanceInfo> StartInstanceAsync(int maxWaitSeconds, CancellationToken cancel = default);
 
     /// <summary>Releases the instance, stopping or destroying it according to the provider's configuration.</summary>
     Task ReleaseInstanceAsync(CancellationToken cancel = default);
 
-    /// <summary>Live status of the instance, or null if none has been resolved yet. Cached briefly unless <paramref name="forceRefresh"/> is set, so UI polls do not hammer the provider's rate-limited API.</summary>
+    /// <summary>Live status of the instance, or before one is resolved, of the remembered instance a Start would resume; null if there is neither. Cached briefly unless <paramref name="forceRefresh"/> is set, so UI polls do not hammer the provider's rate-limited API.</summary>
     Task<CloudInstanceStatus> GetStatusAsync(bool forceRefresh = false, CancellationToken cancel = default);
 
-    /// <summary>The running instance's hourly price, for the spend failsafe, or null if unknown.</summary>
-    Task<double?> GetCostPerHourAsync(CancellationToken cancel = default);
+    /// <summary>Running instances on the account that this extension created (by name, or by an ID it remembers), as <c>{id, name, status, cost_per_hr}</c>.</summary>
+    Task<List<JObject>> ListManagedRunningAsync(ICollection<string> knownIds, CancellationToken cancel = default);
+
+    /// <summary>Stops any instance on the account by ID (orphan cleanup). Keeps its disk.</summary>
+    Task StopByIdAsync(string instanceId, CancellationToken cancel = default);
 
     /// <summary>Binds the provider to an instance an earlier SwarmUI run kept (running, still starting, or stopped since) and returns its status; null
     /// when it is gone. A provider that cannot do this returns null, so its instances are never kept through a restart.</summary>
@@ -47,5 +55,5 @@ public interface ICloudInstanceProvider : IDisposable
 
     /// <summary>Waits for the SwarmUI on the instance the provider is already bound to and returns where it answers, like
     /// <see cref="StartInstanceAsync"/> but never creating, starting or resuming anything. Null when the provider cannot; throws if it does not answer in time.</summary>
-    Task<CloudInstanceInfo> ConnectInstanceAsync(int maxWaitSeconds, int pollIntervalMs, CancellationToken cancel = default) => Task.FromResult<CloudInstanceInfo>(null);
+    Task<CloudInstanceInfo> ConnectInstanceAsync(int maxWaitSeconds, CancellationToken cancel = default) => Task.FromResult<CloudInstanceInfo>(null);
 }

@@ -1,4 +1,3 @@
-using Hartsy.Extensions.CloudBackends;
 using Hartsy.Extensions.CloudBackends.Core;
 using SwarmUI.Accounts;
 using SwarmUI.Utils;
@@ -19,31 +18,19 @@ public class VastAIBackend : CloudBackendBase
     /// <inheritdoc/>
     protected override ICloudProvider CreateProvider(string apiKey)
     {
-        return new VastAIProvider(apiKey, BaseConfig.EndpointId?.Trim() ?? "");
+        return new VastAIProvider(apiKey, BaseConfig.EndpointId);
     }
 
     /// <inheritdoc/>
     protected override string GetApiKey(User user)
     {
-        string key = user?.GetGenericData("vastai_api", "key")?.Trim();
-        if (string.IsNullOrEmpty(key))
-        {
-            throw new SwarmReadableErrorException($"Vast.ai API key not configured for user '{user?.UserID}'. Set it in User Settings, API Keys, Vast.ai.");
-        }
-        return key;
+        return CloudAccess.RequireApiKey(user, "vastai_api", "Vast.ai");
     }
 
     /// <inheritdoc/>
     public override void CheckPermission(Session session)
     {
-        if (session?.User is null)
-        {
-            return;
-        }
-        if (!session.User.HasPermission(CloudBackends.PermUseVastAI))
-        {
-            throw new SwarmReadableErrorException("You do not have permission to use Vast.ai backends.");
-        }
+        CloudAccess.RequirePermission(session, CloudBackends.PermUseVastAI, "Vast.ai");
     }
 
     /// <inheritdoc/>
