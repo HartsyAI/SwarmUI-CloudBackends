@@ -218,6 +218,13 @@ public class WorkerStateTests
     }
 
     [Test]
+    public void AnOddHiddenFileCountNeverFailsALease()
+    {
+        Assert.That(WorkerState.DescribeModels(JObject.Parse("{\"status\":\"ready\",\"hidden_baked_files\":null}")), Is.Null);
+        Assert.That(WorkerState.DescribeModels(JObject.Parse("{\"status\":\"ready\",\"hidden_baked_files\":\"many\"}")), Is.Null);
+    }
+
+    [Test]
     public void ExplainsAnEmptyModelFolder()
     {
         string notice = WorkerState.DescribeModels(JObject.Parse("{\"status\":\"empty\",\"root\":\"/runpod-volume/Models\",\"files\":0}"));

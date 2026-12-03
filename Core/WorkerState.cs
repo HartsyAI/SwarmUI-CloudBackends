@@ -17,7 +17,7 @@ public static class WorkerState
         string status = state["status"]?.ToString() ?? "";
         string root = state["root"]?.ToString() ?? "";
         string detail = state["detail"]?.ToString() ?? "";
-        int hidden = state["hidden_baked_files"]?.Value<int>() ?? 0;
+        int hidden = state["hidden_baked_files"] is JValue { Type: JTokenType.Integer } count ? count.Value<int>() : 0;
         switch (status)
         {
             case "empty":

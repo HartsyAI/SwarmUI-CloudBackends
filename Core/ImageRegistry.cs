@@ -26,8 +26,11 @@ public static class ImageRegistry
     /// <summary>Longest the whole check may take. A registry that is slow is treated as unreachable.</summary>
     public static TimeSpan Timeout = TimeSpan.FromSeconds(8);
 
-    /// <summary>How long an answer is remembered, so validating or starting repeatedly asks once.</summary>
+    /// <summary>How long a tag that exists is remembered, so validating or starting repeatedly asks once.</summary>
     public static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a missing tag is remembered. Short, because someone who has just fixed or pushed the tag retries at once.</summary>
+    public static readonly TimeSpan MissingCacheFor = TimeSpan.FromSeconds(30);
 
     /// <summary>Remembered answers by image, with when they were learned. Only definite answers are kept.</summary>
     static readonly ConcurrentDictionary<string, (ImageTagStatus Status, DateTime At)> Cache = new();
@@ -79,10 +82,10 @@ public static class ImageRegistry
         return true;
     }
 
-    /// <summary>Whether the image's tag exists on Docker Hub. Never throws: any failure is <see cref="ImageTagStatus.NotChecked"/>.</summary>
+    /// <summary>Whether the image's tag exists on Docker Hub. Any failure is <see cref="ImageTagStatus.NotChecked"/>; the only exception is the caller cancelling, which is passed on.</summary>
     /// <param name="http">The client to use.</param>
     /// <param name="image">The image reference.</param>
-    /// <param name="cancel">Cancels the check, which then reports not checked.</param>
+    /// <param name="cancel">Cancels the check, which then throws <see cref="OperationCanceledException"/>. The check's own time limit is not a cancellation: it reports not checked.</param>
     public static async Task<ImageTagStatus> CheckAsync(HttpClient http, string image, CancellationToken cancel)
     {
         if (!TryParse(image, out string repository, out string tag))
@@ -90,7 +93,7 @@ public static class ImageRegistry
             return ImageTagStatus.NotChecked;
         }
         string key = $"{repository}:{tag}";
-        if (Cache.TryGetValue(key, out (ImageTagStatus Status, DateTime At) known) && DateTime.UtcNow - known.At < CacheFor)
+        if (Cache.TryGetValue(key, out (ImageTagStatus Status, DateTime At) known) && DateTime.UtcNow - known.At < (known.Status == ImageTagStatus.Missing ? MissingCacheFor : CacheFor))
         {
             return known.Status;
         }
@@ -101,9 +104,9 @@ public static class ImageRegistry
             limit.CancelAfter(Timeout);
             status = await AskAsync(http, repository, tag, limit.Token);
         }
-        catch (Exception ex) when (ex is HttpRequestException or Newtonsoft.Json.JsonException || (ex is OperationCanceledException && !cancel.IsCancellationRequested))
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
         {
-            // The check's own time limit ran out, the registry was unreachable, or its answer was unreadable.
+            // The check's own time limit ran out, the registry was unreachable, or its answer was unreadable: all unknown, none a reason to stop.
             return ImageTagStatus.NotChecked;
         }
         if (status != ImageTagStatus.NotChecked)
