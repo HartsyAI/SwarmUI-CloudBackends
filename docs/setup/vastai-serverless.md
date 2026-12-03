@@ -79,7 +79,7 @@ bash scripts/bake_image.sh kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference m
 docker push <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymodel
 ```
 
-The model's link is recorded in the image's build history, so never use a link that carries a secret, such as a presigned URL. The [worker's README](https://github.com/HartsyAI/Vast-Worker-SwarmUI#images) has the details. The worker ignores the settings of SwarmUI extensions that are not in the image.
+The model's link is recorded in the image's build history, so never use a link that carries a secret, such as a presigned URL. The [worker's README](https://github.com/HartsyAI/Vast-Worker-SwarmUI#images) has the details. The worker ignores the settings of SwarmUI extensions that are not in the image. To add extensions or node packs, or to build the image on GitHub without Docker on your computer, see [Custom worker images](custom-images.md).
 
 ## Step 5: Create a template
 

@@ -18,7 +18,8 @@ public static class CloudBackendTypes
     /// <summary>The Hartsy worker images the card suggests for each instance section's image field.</summary>
     public static readonly Dictionary<string, (string Image, string Label)[]> WorkerImages = new()
     {
-        ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, ComfyUI"), ("kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference", "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)")],
+        ["RunPodPods_"] = [(DefaultRunPodImage, "Hartsy worker, ComfyUI"), ("kalebbroo/swarmui-worker-runpod:2.0.0-hartsyinference", "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"),
+            ("kalebbroo/swarmui-worker-runpod:2.0.0-comfyui-postrender", "Hartsy worker, ComfyUI with PostRender (install PostRender on your SwarmUI too)")],
         ["VastAIInstance_"] = [(DefaultVastImage, "Hartsy worker, HartsyInference (needs a CUDA 13 GPU host)"), ("kalebbroo/swarmui-worker-vast:1.0.0-comfyui", "Hartsy worker, ComfyUI")]
     };
 

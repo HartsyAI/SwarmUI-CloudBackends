@@ -69,7 +69,7 @@ The network volume is a disk in one RunPod data center. Workers mount it, so eve
 
 ## Step 5: Put your models on the volume
 
-Put everything a model needs on the volume, including its text encoder and VAE: files SwarmUI downloads on a worker go to the worker's temporary storage and are lost when it stops. The worker images also contain no SwarmUI extensions or ComfyUI custom nodes of yours, and a worker silently ignores the settings of an extension it does not have.
+Put everything a model needs on the volume, including its text encoder and VAE: files SwarmUI downloads on a worker go to the worker's temporary storage and are lost when it stops. The worker images also contain no SwarmUI extensions or ComfyUI custom nodes of yours, and a worker silently ignores the settings of an extension it does not have. To add extensions, node packs or baked-in models, see [Custom worker images](custom-images.md).
 
 The worker looks for a `Models` folder at the top of the volume, laid out like SwarmUI's own `Models` folder:
 
