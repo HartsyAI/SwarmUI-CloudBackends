@@ -42,7 +42,7 @@ In SwarmUI, open **User ▸ User Info ▸ API Keys**, paste the key into the **V
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](../images/swarmui/add-backend.png)
 
-2. Turn on the switch in the **Vast.ai Instances** header and open the section. With your API key saved, **GPU** becomes a dropdown of the GPUs you can rent right now, with their lowest price.
+2. Tick the checkbox at the right of the **Vast.ai Instances** header and open the section. With your API key saved, **GPU** becomes a dropdown of the GPUs you can rent right now, with their lowest price.
 
    ![Vast.ai Instances section showing Instance, Delete On Stop, image, GPU, container disk and network volume settings](../images/swarmui/vast-instances-card-1.png)
 

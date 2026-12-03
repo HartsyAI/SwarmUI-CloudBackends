@@ -156,7 +156,7 @@ To change the template later, edit the workergroup on this page. Saving a templa
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](../images/swarmui/add-backend.png)
 
-2. Turn on the switch in the **Vast.ai Serverless** header, open the section, and set:
+2. Tick the checkbox at the right of the **Vast.ai Serverless** header, open the section, and set:
 
    | Setting | Value |
    |---|---|

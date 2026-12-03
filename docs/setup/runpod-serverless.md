@@ -178,11 +178,11 @@ Open the new endpoint. Its **Endpoint ID** is shown on the **Overview** tab (it'
 
 ## Step 8: Add the Cloud Backends card in SwarmUI
 
-1. In SwarmUI, open **Server ▸ Backends**. Turn on **Show Advanced**, then press **Cloud Backends**.
+1. In SwarmUI, open **Server ▸ Backends**. Press **Cloud Backends** (if you do not see it, turn on **Show Advanced** first).
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](../images/swarmui/add-backend.png)
 
-2. The new card opens ready to edit. Turn on the switch in the **RunPod Serverless** header, open the section, and set:
+2. The new card opens ready to edit. Tick the checkbox at the right of the **RunPod Serverless** header, open the section, and set:
 
    | Setting | Value |
    |---|---|
