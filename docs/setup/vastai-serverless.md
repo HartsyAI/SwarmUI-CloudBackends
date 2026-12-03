@@ -66,7 +66,7 @@ git clone https://github.com/HartsyAI/Vast-Worker-SwarmUI
 cd Vast-Worker-SwarmUI
 ```
 
-Create `bake/mymodel.txt` with one line per file: its path under `Models`, its sha256 (64 hex characters, shown on the file's page on Hugging Face or from `sha256sum`) and a direct `https://` download link, separated by spaces. A model with its own text encoder and VAE needs a line for each, because a worker cannot rely on downloading them later:
+Create `bake/mymodel.txt` with one line per file: its path under `Models`, its sha256 (64 lowercase hex characters, shown on the file's page on Hugging Face or from `sha256sum`) and a direct `https://` download link, separated by spaces. A model with its own text encoder and VAE needs a line for each, because a worker cannot rely on downloading them later:
 
 ```
 diffusion_models/my-model.safetensors  <sha256>  https://example.com/my-model.safetensors

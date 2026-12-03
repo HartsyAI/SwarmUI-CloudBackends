@@ -1,6 +1,6 @@
 # SwarmUI Cloud Backends
 
-Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod and Vast.ai. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. On serverless you pay only while a GPU is working for you; a pod or an instance bills from Start to Stop.
+Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod and Vast.ai. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. On serverless you pay per second while a worker runs, including its short idle wait before it shuts down; a pod or an instance bills from Start to Stop.
 
 By Hartsy. MIT licensed.
 
@@ -151,7 +151,7 @@ Everything the card does is available through SwarmUI's API. See [docs/APIRoutes
 | `...version 1 worker image, which supports one worker at a time` | The version 1 image can hold only one worker. Move the endpoint to `kalebbroo/swarmui-worker-runpod` to run more. |
 | `No RunPod worker picked up the lease` / `No Vast.ai worker became available` | The provider had no GPU for you in time. Check the endpoint's max workers and GPU choices, or raise Startup Timeout. |
 | `worker ... is running SwarmUI with no backend configured` | The worker image is not a Hartsy worker image, or is broken. |
-| `RunPod worker refused the lease: This worker's SwarmUI backend failed to start: ...` / `Vast.ai lease failed (503): ...backend_failed...` | The worker's generation backend could not start. The usual cause is a host driver that is too old: the HartsyInference images need NVIDIA driver 580 (CUDA 13.0 or newer), the ComfyUI images driver 570 (CUDA 12.8). Set the RunPod endpoint's allowed CUDA versions, or the Vast.ai Min Cuda Version, to match. |
+| `RunPod worker refused the lease: This worker's SwarmUI backend failed to start: ...` / `Vast.ai lease failed (503): ...This worker's SwarmUI backend failed to start...` | The worker's generation backend could not start. The usual cause is a host driver that is too old: the HartsyInference images need NVIDIA driver 580 (CUDA 13.0 or newer), the ComfyUI images driver 570 (CUDA 12.8). Set the RunPod endpoint's allowed CUDA versions, or the Vast.ai Min Cuda Version, to match. |
 | `worker ... refused its lease token` | The worker was released (idle, or stopped). The next generation starts a new one. |
 | A model is missing from the list | Press **Discover models**, or clear the remembered list with `CloudClearModelCache` if the endpoint's models changed. |
 | Workers keep running after you stop | Press **Validate**; on Vast.ai, check Min Load is 0 and an Inactivity Timeout is set. |

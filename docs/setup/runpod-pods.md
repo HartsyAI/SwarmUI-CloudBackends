@@ -46,7 +46,7 @@ Follow [RunPod Serverless, Step 4 and Step 5](runpod-serverless.md#step-4-create
 
 When you pick the volume's data center, check that it has the GPU you want: pods with a volume can only run in the volume's data center.
 
-Put everything a model needs on the volume, its text encoder and VAE too. Files SwarmUI downloads on a pod go to the pod's temporary storage, not the volume, and are gone when the pod is deleted.
+Put everything a model needs on the volume, its text encoder and VAE too. Files SwarmUI downloads on a pod go to the pod's temporary storage, not the volume, and are gone when the pod stops.
 
 ## Step 5: Add the Cloud Backends card in SwarmUI
 
