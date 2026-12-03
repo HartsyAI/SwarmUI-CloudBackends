@@ -1,6 +1,6 @@
 # SwarmUI Cloud Backends
 
-Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod and Vast.ai. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. You pay only while a GPU is working for you.
+Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on cloud GPUs from RunPod and Vast.ai. Add one backend, generate as usual, and SwarmUI starts a cloud GPU when it needs one, adds more when you are busy, and shuts them down when you stop. On serverless you pay per second while a worker runs, including its short idle wait before it shuts down; a pod or an instance bills from Start to Stop.
 
 By Hartsy. MIT licensed.
 
@@ -135,8 +135,11 @@ Everything the card does is available through SwarmUI's API. See [docs/APIRoutes
 
 - **Endpoint settings are shared by all users of one card; API keys are per user.** A RunPod endpoint belongs to one account, so only that account's user can use a RunPod Serverless section. For Vast.ai, every user needs their own endpoint with the same name. On a multi-user server, give each user their own card, or use pods and instances.
 - **The model list is shared across users** of the same server (SwarmUI's model list has no per-user view). Generation itself is per user.
-- **Editing the card restarts it**, which releases every user's running workers. They start again on next use.
+- **Editing the card restarts it**, which releases every user's running workers. Serverless workers start again on next use; a pod or an instance is stopped or deleted and stays that way until you press Start.
 - **Stopping a generation stops every generation on that worker**, because they share one session on the worker.
+- **Extensions and custom nodes are not on the worker.** The worker images hold SwarmUI and one backend. A worker ignores the settings of an extension it does not have, silently, and extensions or ComfyUI custom nodes on your network volume are not loaded. To use them you need a custom worker image.
+- **Files SwarmUI downloads on a worker are lost.** Anything a worker downloads while it runs (a model's text encoder or VAE fetched on first use, a model you download through SwarmUI) goes to the worker's temporary storage, not to your volume, and is gone when the worker stops. Put everything a model needs on the volume.
+- **Opening a worker's address in a browser gives `401`.** Every request needs the worker's token in an `Authorization: Bearer` header, which the card sends for you. Plain HTTP generation through RunPod's proxy is also cut off after about 100 seconds; the card generates over WebSockets, so it is not affected.
 
 ## Troubleshooting
 
@@ -148,6 +151,7 @@ Everything the card does is available through SwarmUI's API. See [docs/APIRoutes
 | `...version 1 worker image, which supports one worker at a time` | The version 1 image can hold only one worker. Move the endpoint to `kalebbroo/swarmui-worker-runpod` to run more. |
 | `No RunPod worker picked up the lease` / `No Vast.ai worker became available` | The provider had no GPU for you in time. Check the endpoint's max workers and GPU choices, or raise Startup Timeout. |
 | `worker ... is running SwarmUI with no backend configured` | The worker image is not a Hartsy worker image, or is broken. |
+| `RunPod worker refused the lease: This worker's SwarmUI backend failed to start: ...` / `Vast.ai lease failed (503): ...This worker's SwarmUI backend failed to start...` | The worker's generation backend could not start. The usual cause is a host driver that is too old: the HartsyInference images need NVIDIA driver 580 (CUDA 13.0 or newer), the ComfyUI images driver 570 (CUDA 12.8). Set the RunPod endpoint's allowed CUDA versions, or the Vast.ai Min Cuda Version, to match. |
 | `worker ... refused its lease token` | The worker was released (idle, or stopped). The next generation starts a new one. |
 | A model is missing from the list | Press **Discover models**, or clear the remembered list with `CloudClearModelCache` if the endpoint's models changed. |
 | Workers keep running after you stop | Press **Validate**; on Vast.ai, check Min Load is 0 and an Inactivity Timeout is set. |

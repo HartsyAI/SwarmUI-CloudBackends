@@ -54,7 +54,7 @@ In SwarmUI, open **User ▸ User Info ▸ API Keys**, paste the key into the **V
    | Delete On Stop | On (the default) destroys the instance when you stop it, so nothing bills. Off pauses it: its disk and anything on it survive, but storage keeps billing, and it can only resume once that machine's GPU is free again. |
    | Image | Leave the default (the Hartsy Vast.ai worker with HartsyInference), or pick the ComfyUI version from the suggestions. |
    | GPU | Leave on **(cheapest available)** (the cheapest single GPU with at least 16 GB of VRAM), or pick a GPU. Start rents the cheapest machine with it at that moment. |
-   | Container Disk | Room for the image plus any models it downloads. `30 GB` or more. |
+   | Container Disk | Room for the image. `30 GB` or more. Files SwarmUI downloads on the instance go to temporary storage and are lost when it is deleted, so keep your models on the volume. |
    | Network Volume | Optional: a Vast.ai volume you already created, holding your models (in a `Models` folder). It's mounted at `/workspace`. |
 
 4. Check the failsafes, so an instance you forgot about stops by itself:
@@ -70,7 +70,7 @@ In SwarmUI, open **User ▸ User Info ▸ API Keys**, paste the key into the **V
 
 ## Step 5: Start the instance
 
-Press **Start Instance** at the bottom of the section. SwarmUI shows the price per hour and asks you to confirm, then rents the machine, waits for it to boot, and connects. The status line under the buttons shows progress.
+Press **Start Instance** at the bottom of the section. SwarmUI asks you to confirm (with the price per hour if you picked a specific GPU), then rents the machine, waits for it to boot, and connects. The status line under the buttons shows progress.
 
 ![Bottom of the Vast.ai Instances section, with the failsafe settings and the Start Instance and Stop Instance buttons](../images/swarmui/vast-instances-card-2.png)
 
@@ -92,13 +92,13 @@ You can also see and stop your instances on Vast.ai under **Instances**.
 
 ## Using an instance you made yourself
 
-Pick it under **Instance**. It must run the Hartsy Vast.ai worker image (`kalebbroo/swarmui-worker-vast`) in entrypoint mode, expose port `7801`, and have `SWARMUI_WORKER_CONFIG` set to `{"worker_token": "<token>"}`, where the token is a random value of at least 32 characters. Put the same token in **Worker Token**, which shows once an instance is picked. Stop Instance only pauses an instance you made yourself, whatever **Delete On Stop** says. Letting the card rent the instance is simpler, because it handles all of that.
+Pick it under **Instance**. It must run the Hartsy Vast.ai worker image (`kalebbroo/swarmui-worker-vast`) in entrypoint mode, expose port `7801` on a host with plenty of direct ports, attach your volume at `/workspace`, and have `SWARMUI_WORKER_CONFIG` set to `{"worker_token": "<token>"}` (base64url-encode the JSON if Vast does not pass the quotes through), where the token is a random value of at least 32 printable characters without spaces. Every request needs that token as `Authorization: Bearer <token>`, so opening the instance's address in a browser gives `401`; that is intended. Put the same token in **Worker Token**, which shows once an instance is picked. Stop Instance only pauses an instance you made yourself, whatever **Delete On Stop** says. Letting the card rent the instance is simpler, because it handles all of that.
 
 ## What it costs
 
 | What | When you pay |
 |---|---|
-| The instance | Per hour while it runs, at the machine's price. Shown before you start it. |
+| The instance | Per hour while it runs, at the machine's price. Shown before you start it when you pick a specific GPU. |
 | Its disk | A little while the instance exists, even stopped. Destroying it ends that. |
 | Volumes | Monthly, for as long as the volume exists, even unused. Delete volumes you no longer need on the **Storage** page. |
 

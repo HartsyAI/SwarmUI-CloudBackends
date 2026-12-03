@@ -46,6 +46,8 @@ Follow [RunPod Serverless, Step 4 and Step 5](runpod-serverless.md#step-4-create
 
 When you pick the volume's data center, check that it has the GPU you want: pods with a volume can only run in the volume's data center.
 
+Put everything a model needs on the volume, its text encoder and VAE too. Files SwarmUI downloads on a pod go to the pod's temporary storage, not the volume, and are gone when the pod stops.
+
 ## Step 5: Add the Cloud Backends card in SwarmUI
 
 1. Open **Server ▸ Backends**, turn on **Show Advanced**, and press **Cloud Backends**. (If you already have a Cloud Backends card, press **✎** on it instead.)
@@ -83,7 +85,7 @@ When you pick the volume's data center, check that it has the GPU you want: pods
 
 ## Step 6: Start the pod
 
-Press **Start Pod** at the bottom of the section. SwarmUI shows the price per hour and asks you to confirm. It then creates the pod, waits for it to boot (a few minutes the first time), and connects to it. The status line under the buttons shows progress.
+Press **Start Pod** at the bottom of the section. SwarmUI asks you to confirm, and shows the price per hour when you have picked a specific GPU. It then creates the pod, waits for it to boot (a few minutes the first time), and connects to it. The status line under the buttons shows progress.
 
 ![Bottom of the RunPod GPU Pods section, with the failsafe settings and the Start Pod and Stop Pod buttons](../images/swarmui/runpod-pods-card-2.png)
 
@@ -103,13 +105,13 @@ You can also see and stop your pods in the RunPod console under **Pods**.
 
 ## Using a pod you made yourself
 
-Pick that pod under **Pod**. The pod must run the Hartsy RunPod worker image (`kalebbroo/swarmui-worker-runpod`), expose port `7801` as HTTP, and have `SWARMUI_WORKER_CONFIG` set to `{"worker_token": "<token>"}`, where the token is a random value of at least 32 characters. Put the same token in **Worker Token**, which shows once a pod is picked. Stop Pod only pauses a pod you made yourself, whatever **Delete On Stop** says. Letting the card create the pod is simpler, because it handles all of that.
+Pick that pod under **Pod**. The pod must run the Hartsy RunPod worker image (`kalebbroo/swarmui-worker-runpod`), expose port `7801` as HTTP, and have `SWARMUI_WORKER_CONFIG` set to `{"worker_token": "<token>"}`, where the token is a random value of at least 32 printable characters without spaces. The pod needs the network volume attached (RunPod mounts it at `/workspace`). Every request to the pod needs that token as `Authorization: Bearer <token>`, so opening the pod's address in a browser gives `401`; that is intended. Put the same token in **Worker Token**, which shows once a pod is picked. Stop Pod only pauses a pod you made yourself, whatever **Delete On Stop** says. Letting the card create the pod is simpler, because it handles all of that.
 
 ## What it costs
 
 | What | When you pay |
 |---|---|
-| The pod | Per hour while it runs. The price is shown before you start it. |
+| The pod | Per hour while it runs. The price is shown before you start it when you pick a specific GPU. |
 | The pod's disk | A little per hour while the pod exists, even stopped. Terminating the pod ends it. |
 | Network volume | Every month, by its size ($0.07 per GB). |
 
