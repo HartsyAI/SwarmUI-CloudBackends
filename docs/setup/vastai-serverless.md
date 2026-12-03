@@ -59,19 +59,27 @@ Keys are per user: on a server with user accounts, each user saves their own key
 |---|---|---|
 | `kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference-krea2-turbo` | Krea 2 Turbo (fp8) with its text encoder and VAE | Generate with 8 steps, CFG 1, 1024x1024. Needs a 24 GB GPU and a 60 GB container disk. |
 
-**Your own model:** build an image with your model inside and push it to your Docker Hub account. On any computer with Docker:
+**Your own model:** build an image with your model inside and push it to your Docker Hub account. You need a computer with Docker, bash and Python 3. Clone the worker repo and describe your model in a bake list:
 
 ```bash
 git clone https://github.com/HartsyAI/Vast-Worker-SwarmUI
 cd Vast-Worker-SwarmUI
-docker build --build-arg BACKEND=hartsyinference --build-arg BASE_VERSION=1.0.0 \
-  --build-arg BAKE_MODEL_URL=https://example.com/my-model.safetensors \
-  --build-arg BAKE_MODEL_SHA256=<the file's sha256> \
-  -t <your-dockerhub-user>/swarmui-worker-vast:1.0.0-mymodel .
-docker push <your-dockerhub-user>/swarmui-worker-vast:1.0.0-mymodel
 ```
 
-`BAKE_MODEL_URL` is a direct download link to the model file, and `BAKE_MODEL_SHA256` is its checksum (shown on the file's page on Hugging Face, or from `sha256sum` on the file). To bake several files, such as a model with its own text encoder and VAE, see the [worker's README](https://github.com/HartsyAI/Vast-Worker-SwarmUI#images).
+Create `bake/mymodel.txt` with one line per file: its path under `Models`, its sha256 (64 hex characters, shown on the file's page on Hugging Face or from `sha256sum`) and a direct `https://` download link, separated by spaces. A model with its own text encoder and VAE needs a line for each, because a worker cannot rely on downloading them later:
+
+```
+diffusion_models/my-model.safetensors  <sha256>  https://example.com/my-model.safetensors
+```
+
+Then bake it onto the worker image and push the result:
+
+```bash
+bash scripts/bake_image.sh kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference mymodel <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymodel
+docker push <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymodel
+```
+
+The model's link is recorded in the image's build history, so never use a link that carries a secret, such as a presigned URL. The [worker's README](https://github.com/HartsyAI/Vast-Worker-SwarmUI#images) has the details. The worker ignores the settings of SwarmUI extensions that are not in the image.
 
 ## Step 5: Create a template
 
@@ -92,7 +100,7 @@ The template tells Vast which image to run and how.
 
    ![Launch mode with Docker ENTRYPOINT selected](../images/vastai/template-launch.png)
 
-4. Scroll down to **Disk Space** and set **Container disk size** well above the image's size: `60` GB for the Krea 2 Turbo image, or about 3 times your model's size for your own. Vast's default of 8 GB is far too small, and a worker with too small a disk fails without saying why.
+4. Scroll down to **Disk Space** and set **Container disk size** well above the image's size: `60` GB for the Krea 2 Turbo image, or well above the size of your own image. Vast's default of 8 GB is far too small, and a worker with too small a disk fails without saying why.
 5. Press **Create**.
 
    ![Disk space set to 60 GB, and the Create button](../images/vastai/template-disk.png)
