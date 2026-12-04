@@ -192,22 +192,27 @@ Open the new endpoint. Its **Endpoint ID** is shown on the **Overview** tab (it'
 
    Each worker lease ends 5 minutes before the endpoint's execution timeout, up to an hour, so there is nothing to set for it. **Advanced** holds **Startup Timeout**, which you only need to raise if a new image takes longer than 15 minutes to start. The **Setup guide** link in the section header opens this guide.
 
-3. Press **Save** at the top of the card. To change settings later, press **✎** on the card, edit, and press **Save** again.
+3. Press **Save** at the top of the card. **Save before anything else.** Discover models and Validate only use the saved settings, so a ticked checkbox or an endpoint you typed does nothing until you press Save. Press Save again after every change, including turning the RunPod Serverless section on or off. The card restarts after a save: its status shows **running** within a few seconds, and only then do Discover models and Validate work. To change settings later, press **✎** on the card, edit, and press **Save** again.
 
 ![Cloud Backends card with the RunPod Serverless section open, showing its settings and the Discover models, Validate and Refresh buttons](../images/swarmui/runpod-serverless-card.png)
 
 Saving never starts a worker or costs anything by itself.
 
-## Step 9: Validate
+## Step 9: Discover models, then validate
 
-Press **Validate** in the RunPod Serverless section. It reads your endpoint's settings from RunPod and checks them against the card: the image, the exposed HTTP port, the execution timeout, max workers, and (for HartsyInference) the allowed CUDA versions. Fix anything it lists. Validate is free; it never starts a worker.
+Do these two in this order, once the card shows **running** (Step 8, step 3).
+
+1. Press **Discover models** in the RunPod Serverless section. It starts a worker (the very first start can take several minutes, and you are billed until the worker goes idle, usually a minute or two), reads the models on your volume, and adds them to your model list. If the Generate tab's model list does not show them yet, reload the page. The list is remembered after that.
+2. Press **Validate**. It reads your endpoint's settings from RunPod and checks them against the card: the image, the exposed HTTP port, the execution timeout, max workers, and (for HartsyInference) the allowed CUDA versions. Fix anything it lists. Validate is free; it never starts a worker.
+
+If either button shows an error, the table at the end of this guide lists each message and its fix.
 
 ## Step 10: Generate
 
 SwarmUI only lets you pick models it knows about. Either:
 
 - **You have the same model locally** (in your own SwarmUI `Models` folder): pick it and generate. Your local GPU is used first when it's free; the cloud takes over when it's busy or doesn't have the model.
-- **You don't:** press **Discover models** once. It starts a worker (the very first start can take several minutes, and you are billed until the worker goes idle, usually a minute or two), reads the models on your volume, and adds them to your model list. If the Generate tab's model list does not show them yet, reload the page. The list is remembered after that.
+- **You don't:** press **Discover models** once, as in Step 9.
 
 Then generate as usual. What to expect:
 
@@ -230,8 +235,14 @@ Nothing bills while no worker is running, apart from the volume.
 
 | Problem | What to do |
 |---|---|
+| **Endpoint** list says "No RunPod API key set" | The key is not saved. Add it under **User ▸ User Info ▸ API Keys ▸ RunPod**, press **Save** there, then reopen the card. (Step 3.) |
+| **Discover models** says "No serverless cloud backends are available for your user" | The card is not saved and running. Tick the RunPod Serverless checkbox, press **Save** on the card, wait for **running**, then press Discover models again. The same message appears when the section is off in the saved card, or the key is not saved. |
+| **Discover models** says "Endpoint ID is not configured" | Pick your endpoint in the **Endpoint** box, press **Save**, then Discover models again. |
+| **Discover models** says the endpoint "was not found" | The Endpoint ID is wrong, the endpoint was deleted, or it belongs to a different RunPod account than your key. Pick it from the dropdown (it lists your account's endpoints), then Save. |
+| **Discover models** or **Validate** says "still starting" | The card is restarting after a save. Wait a few seconds for **running**, then try again. |
+| **Validate** says "You have no running serverless backend under this card" | Discover models has not started a worker. Fix Discover's error first, then Validate. |
+| **Discover models** says "failed to start" with another reason | The text after "ERROR:" is from RunPod or SwarmUI. Check the endpoint's logs in the RunPod console, and that its image tag exists. |
 | Validate says the API key was rejected | Check the key under **User ▸ User Info ▸ API Keys**, or create a new one. |
-| Validate says the endpoint was not found | Check the Endpoint ID, and that the endpoint was created with the same RunPod account as the key. |
 | "No RunPod worker picked up the lease" | RunPod had no free GPU of your sizes in your data center. Tick more GPU sizes on the endpoint, or try again later. |
 | The worker starts but generation fails with a CUDA error | Set **Allowed CUDA versions** on the endpoint (Step 6). |
 | A model is missing | Check it's under the right `Models/...` folder on the volume, then press **Discover models** again. |
