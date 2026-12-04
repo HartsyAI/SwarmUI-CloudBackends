@@ -178,7 +178,7 @@ Open the new endpoint. Its **Endpoint ID** is shown on the **Overview** tab (it'
 
 ## Step 8: Add the Cloud Backends card in SwarmUI
 
-1. In SwarmUI, open **Server ▸ Backends**. Press **Cloud Backends** (if you do not see it, turn on **Show Advanced** first).
+1. In SwarmUI, open **Server ▸ Backends**. Turn on **Show Advanced**, then press **Cloud Backends**.
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](../images/swarmui/add-backend.png)
 
@@ -207,7 +207,7 @@ Press **Validate** in the RunPod Serverless section. It reads your endpoint's se
 SwarmUI only lets you pick models it knows about. Either:
 
 - **You have the same model locally** (in your own SwarmUI `Models` folder): pick it and generate. Your local GPU is used first when it's free; the cloud takes over when it's busy or doesn't have the model.
-- **You don't:** press **Discover models** once. It starts a worker (billed until it goes idle, usually a minute or two), reads the models on your volume, and adds them to your model list. The list is remembered after that.
+- **You don't:** press **Discover models** once. It starts a worker (the very first start can take several minutes, and you are billed until the worker goes idle, usually a minute or two), reads the models on your volume, and adds them to your model list. If the Generate tab's model list does not show them yet, reload the page. The list is remembered after that.
 
 Then generate as usual. What to expect:
 

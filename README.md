@@ -46,7 +46,7 @@ To install by hand instead, clone this repository into `SwarmUI/src/Extensions/`
 
    ![The Vast.ai row in the API Keys table, with the key box and Save button](docs/images/swarmui/apikey-vast.png)
 
-3. **Add the card.** Open **Server ▸ Backends**, press **Cloud Backends** (if you do not see it, turn on **Show Advanced** first).
+3. **Add the card.** Open **Server ▸ Backends**, turn on **Show Advanced**, and press **Cloud Backends**.
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](docs/images/swarmui/add-backend.png)
 
