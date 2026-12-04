@@ -164,17 +164,22 @@ To change the template later, edit the workergroup on this page. Saving a templa
    | Max Workers | How many workers SwarmUI may run at once. The list stops at the endpoint's own Max Workers. |
    | Idle Shutdown | How long a worker waits with nothing to do before it's let go. `2 minutes` is a good default. |
 
-3. Press **Save** at the top of the card.
+3. Press **Save** at the top of the card. **Save before anything else.** Discover models and Validate only use the saved settings, so a ticked checkbox or an endpoint you typed does nothing until you press Save. Press Save again after every change, including turning the Vast.ai Serverless section on or off. The card restarts after a save: its status shows **running** within a few seconds, and only then do Discover models and Validate work.
 
 ![Cloud Backends card with the Vast.ai Serverless section open, showing its settings and the Discover models, Validate and Refresh buttons](../images/swarmui/vast-serverless-card.png)
 
-## Step 9: Validate
+## Step 9: Discover models, then validate
 
-Press **Validate** in the Vast.ai Serverless section. It checks your endpoint's settings, and warns about the ones that would keep workers running or billing, such as Minimum Load above 0 or no inactivity timeout. Validate is free.
+Do these two in this order, once the card shows **running** (Step 8, step 3).
+
+1. Press **Discover models** in the Vast.ai Serverless section. It starts a worker (billed until it goes idle), reads its model list, and adds it to yours.
+2. Press **Validate**. It checks your endpoint's settings, and warns about the ones that would keep workers running or billing, such as Minimum Load above 0 or no inactivity timeout. Validate is free.
+
+If either button shows an error, the table at the end of this guide lists each message and its fix.
 
 ## Step 10: Generate
 
-SwarmUI only lets you pick models it knows about. If the model isn't in your local model list, press **Discover models** once: it starts a worker (billed until it goes idle), reads its model list, and adds it to yours. Then pick the model and generate.
+SwarmUI only lets you pick models it knows about. If the model isn't in your local model list, you already pressed **Discover models** in Step 9. Then pick the model and generate.
 
 - **The first generation waits for a worker to start.** The first time a machine runs your image it has to download it, which can take several minutes for a large image. Later starts are faster.
 - **The Workers line** in the section shows each running worker, with a **Stop** button.
@@ -193,6 +198,11 @@ SwarmUI only lets you pick models it knows about. If the model isn't in your loc
 | Problem | What to do |
 |---|---|
 | "Serverless requires a credit balance of at least $5" | Add credit (Step 1). |
+| **Discover models** says "No serverless cloud backends are available for your user" | The card is not saved and running. Tick the Vast.ai Serverless checkbox, press **Save** on the card, wait for **running**, then press Discover models again. The same message appears when the section is off in the saved card, or the key is not saved. |
+| **Discover models** says "Endpoint ID is not configured" | Pick your endpoint in the **Endpoint** box, press **Save**, then Discover models again. |
+| **Discover models** says "Vast.ai has no serverless endpoint named ..." | The endpoint name is wrong or belongs to a different account. The message lists the endpoints your key can see; pick one, then Save. |
+| **Discover models** or **Validate** says "still starting" | The card is restarting after a save. Wait a few seconds for **running**, then try again. |
+| **Validate** says "You have no running serverless backend under this card" | Discover models has not started a worker. Fix Discover's error first, then Validate. |
 | Validate says the API key was rejected | Check the key under **User ▸ User Info ▸ API Keys**, or create a new one. |
 | "No Vast.ai worker became available" | No machine matched your workergroup in time. Loosen the GPU filter, or raise **Startup Timeout** (under **Advanced** on the card) while a new image downloads. |
 | Workers start and fail without a clear error | Raise the template's container disk size (Step 5), and check the launch mode is Docker ENTRYPOINT. |
