@@ -23,7 +23,7 @@ By Hartsy. MIT licensed.
 
 ## Installation
 
-In SwarmUI, open **Server ▸ Extensions**, find **Cloud Backends**, and install it. SwarmUI restarts to load it.
+In SwarmUI, open **Server ▸ Extensions**, find **Cloud Backends**, and install it. When it says to restart, press **Restart Now** at the top of the Extensions tab; SwarmUI rebuilds and loads it.
 
 To install by hand instead, clone this repository into `SwarmUI/src/Extensions/` and restart SwarmUI.
 

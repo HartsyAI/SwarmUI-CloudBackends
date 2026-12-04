@@ -54,7 +54,7 @@ Put everything a model needs on the volume, its text encoder and VAE too. Files 
 
    ![Add new backend row with Show Advanced on and the Cloud Backends button highlighted](../images/swarmui/add-backend.png)
 
-2. Turn on the switch in the **RunPod GPU Pods** header and open the section. With your API key saved, the pod, GPU, network volume, data center and template boxes turn into dropdowns filled from your account, with live prices.
+2. Tick the checkbox at the right of the **RunPod GPU Pods** header and open the section. With your API key saved, the pod, GPU, network volume, data center and template boxes turn into dropdowns filled from your account, with live prices.
 
    ![RunPod GPU Pods section showing Pod, Delete On Stop, image, GPU, container disk, network volume and cloud settings](../images/swarmui/runpod-pods-card-1.png)
 
