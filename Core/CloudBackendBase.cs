@@ -1055,7 +1055,28 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             return;
         }
-        owner.SaveGenericData("cloudbackends", ModelCacheKey, SerializeModelCache(RemoteModels));
+        string raw = SerializeModelCache(RemoteModels);
+        owner.SaveGenericData("cloudbackends", ModelCacheKey, RequireInventory ? VersionInventory(raw, Provider?.FeatureRevision) : raw);
+    }
+
+    internal static string VersionInventory(string raw, string revision)
+    {
+        JObject entry = new() { ["revision"] = revision, ["inventory"] = JObject.Parse(raw) };
+        return entry.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    internal static string InventoryForRevision(string raw, string revision, bool strict)
+    {
+        JObject entry = JObject.Parse(raw);
+        if (entry["revision"]?.Type != JTokenType.String && entry["revision"]?.Type != JTokenType.Null)
+        {
+            return strict ? null : raw;
+        }
+        if (strict && (string.IsNullOrWhiteSpace(revision) || (string)entry["revision"] != revision))
+        {
+            return null;
+        }
+        return (entry["inventory"] as JObject)?.ToString(Newtonsoft.Json.Formatting.None);
     }
 
     /// <summary>A compact form of a model list: names plus a few small fields, never previews.</summary>
@@ -1098,6 +1119,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Loads the saved model list, if any. A damaged entry is ignored and the list stays unknown.</summary>
     void LoadModelCache()
     {
+        if (RequireInventory)
+        {
+            RemoteModels = null;
+            Models = null;
+        }
         string raw = Owner?.GetGenericData("cloudbackends", ModelCacheKey);
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -1105,7 +1131,12 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         try
         {
-            ConcurrentDictionary<string, Dictionary<string, JObject>> loaded = ParseModelCache(raw);
+            string listing = InventoryForRevision(raw, Provider.FeatureRevision, RequireInventory);
+            if (listing is null)
+            {
+                return;
+            }
+            ConcurrentDictionary<string, Dictionary<string, JObject>> loaded = ParseModelCache(listing);
             RemoteModels = loaded;
             Models = new(loaded.ToDictionary(kv => kv.Key, kv => kv.Value.Keys.ToList()));
             Logs.Debug($"[{GetType().Name}] Loaded {loaded.Values.Sum(v => v.Count)} remembered model(s) for endpoint '{BaseConfig.EndpointId}'.");

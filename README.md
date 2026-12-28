@@ -4,6 +4,8 @@ Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on c
 
 By Hartsy. MIT licensed.
 
+Set `SWARM_CLOUD_REQUIRE_INVENTORY=1` to restrict automatic serverless routing to discovered checkpoints. Run Discover models before routing. After restart, strict mode trusts a saved listing only for the same reported worker image and endpoint version. Rediscover after changing a mount or its contents, changing the image behind a tag, or when the provider cannot report the revision.
+
 ### Optional serverless limits
 
 Set `SWARM_CLOUD_MAX_WORKERS` for concurrent reservations and `SWARM_CLOUD_MAX_STARTS_PER_HOUR` or `SWARM_CLOUD_MAX_STARTS_PER_DAY` for rolling start limits. Each Swarm process shares its limits across providers, cards, owners and discovery. An unset limit is unlimited. Zero or malformed values disable new reservations. Existing workers remain available.
