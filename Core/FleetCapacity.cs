@@ -23,20 +23,38 @@ internal sealed class FleetCapacity(int limit, int hourly = int.MaxValue, int da
 
     public IDisposable TryAcquire() => TryAcquire(out _);
 
+    // Called under gate by both the scheduler's read-only check and the actual reservation.
+    bool StartLimitReached(long now)
+    {
+        while (hour.TryPeek(out long firstHour) && now - firstHour >= 3_600_000)
+        {
+            hour.Dequeue();
+        }
+        while (day.TryPeek(out long firstDay) && now - firstDay >= 86_400_000)
+        {
+            day.Dequeue();
+        }
+        return hour.Count >= hourly || day.Count >= daily;
+    }
+
+    internal bool CanServeAutomatically(int slots, int pending)
+    {
+        if (slots > 0 || pending > 0)
+        {
+            return true;
+        }
+        lock (gate)
+        {
+            return Limit > 0 && !StartLimitReached(clock?.Invoke() ?? Environment.TickCount64);
+        }
+    }
+
     public IDisposable TryAcquire(out bool rateLimited)
     {
         lock (gate)
         {
             long now = clock?.Invoke() ?? Environment.TickCount64;
-            while (hour.TryPeek(out long firstHour) && now - firstHour >= 3_600_000)
-            {
-                hour.Dequeue();
-            }
-            while (day.TryPeek(out long firstDay) && now - firstDay >= 86_400_000)
-            {
-                day.Dequeue();
-            }
-            rateLimited = hour.Count >= hourly || day.Count >= daily;
+            rateLimited = StartLimitReached(now);
             if (rateLimited || !available.Wait(0))
             {
                 return null;
