@@ -140,6 +140,18 @@ public class ModelCacheTests
 [TestFixture]
 public class RunPodLeaseTests
 {
+    [TestCase("{}", null)]
+    [TestCase("{workers:{}}", null)]
+    [TestCase("{workers:{max:0}}", "error")]
+    [TestCase("{workers:{max:1}}", "warning")]
+    [TestCase("{workers:{max:2}}", null)]
+    [TestCase("{workers:{max:5}}", null)]
+    public void DistinguishesPausedEndpointsFromUnknownAndLimitedCapacity(string json, string level)
+    {
+        JObject finding = RunPodServerlessProvider.WorkerCapacityFinding(JObject.Parse(json), 2);
+        Assert.That((string)finding?["level"], Is.EqualTo(level));
+    }
+
     static JObject Lease(int protocol = 2) => new()
     {
         ["success"] = true,

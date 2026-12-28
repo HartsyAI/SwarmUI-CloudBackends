@@ -481,17 +481,22 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     {
         if (ExecutionTimeoutSec < 0 || DateTime.UtcNow - ExecutionTimeoutReadAt > TimeSpan.FromMinutes(10))
         {
+            JObject endpoint;
             try
             {
-                JObject endpoint = await GetJsonAsync($"https://api.runpod.io/v2/serverless/{endpointId}", cancel);
-                ExecutionTimeoutSec = (int)(((long?)endpoint["timeout"] ?? 0) / 1000);
-                ExecutionTimeoutReadAt = DateTime.UtcNow;
+                endpoint = await GetJsonAsync($"https://api.runpod.io/v2/serverless/{endpointId}", cancel);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                    Logs.Debug($"{Tag} Could not read endpoint {endpointId}'s execution timeout: {ex.Message}");
+                Logs.Debug($"{Tag} Could not read endpoint {endpointId}'s execution timeout: {ex.Message}");
                 return ExecutionTimeoutSec < 0 ? cap : LeaseSecondsFor(ExecutionTimeoutSec, cap);
             }
+            if (WorkerCapacityFinding(endpoint, 1) is JObject finding)
+            {
+                throw new SwarmReadableErrorException(finding["message"].ToString());
+            }
+            ExecutionTimeoutSec = (int)(((long?)endpoint["timeout"] ?? 0) / 1000);
+            ExecutionTimeoutReadAt = DateTime.UtcNow;
         }
         return LeaseSecondsFor(ExecutionTimeoutSec, cap);
     }
@@ -541,7 +546,6 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     {
         JArray findings = [];
         JObject endpoint = await GetJsonAsync($"https://api.runpod.io/v2/serverless/{endpointId}", cancel);
-        int workersMax = endpoint["workers"]?["max"]?.Value<int>() ?? 0;
         long executionTimeoutMs = endpoint["timeout"]?.Value<long>() ?? 0;
         string image = endpoint["image"]?.ToString() ?? "";
         List<string> ports = TemplatePorts(endpoint["ports"]);
@@ -564,9 +568,9 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
         {
             findings.Add(Finding(timeoutSec - LeaseTimeoutMargin < 60 ? "error" : "warning", $"The endpoint's execution timeout is only {timeoutSec}s, so each worker lease lasts at most {LeaseSecondsFor(timeoutSec, request.MaxLeaseSeconds)}s. Raise it on the endpoint to {request.MaxLeaseSeconds + LeaseTimeoutMargin}s."));
         }
-        if (workersMax > 0 && workersMax < maxWorkers)
+        if (WorkerCapacityFinding(endpoint, maxWorkers) is JObject capacity)
         {
-            findings.Add(Finding("warning", $"Max Workers is {maxWorkers}, but the endpoint allows only {workersMax}. Scaling will stop at {workersMax}."));
+            findings.Add(capacity);
         }
         if (CloudBackendTypes.NeedsCuda13(image) && AllowsCudaBelow(endpoint["gpu"]?["allowedCudaVersions"], endpoint["gpu"]?["minCudaVersion"]?.ToString(), 13.0))
         {
@@ -616,6 +620,19 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     {
         IEnumerable<string> raw = ports is JArray list ? list.Select(p => p.ToString()) : (ports?.ToString() ?? "").Split(',');
         return [.. raw.Select(p => p.Trim()).Where(p => p.Length > 0)];
+    }
+
+    /// <summary>A paused endpoint cannot service a lease. An omitted limit is unknown.</summary>
+    internal static JObject WorkerCapacityFinding(JObject endpoint, int requested)
+    {
+        int? limit = (int?)(endpoint["workers"] as JObject)?["max"];
+        if (limit == 0)
+        {
+            return Finding("error", "RunPod Max Workers is zero. Enable at least one worker on the endpoint before starting a lease.");
+        }
+        return limit > 0 && limit < requested
+            ? Finding("warning", $"Max Workers is {requested}, but the endpoint allows only {limit}. Scaling will stop at {limit}.")
+            : null;
     }
 
     /// <summary>Builds one validation finding.</summary>
