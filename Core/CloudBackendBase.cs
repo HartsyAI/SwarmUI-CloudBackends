@@ -1019,6 +1019,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     public async Task RefreshModelsFromWorkerAsync()
     {
         WorkerSlot slot = await GetDiscoverySlotAsync();
+        // Discovery may reuse a live worker after the owner cleared the endpoint cache.
+        if (RemoteFeatureCombo.IsEmpty)
+        {
+            await WaitForWorkerBackendsLoadedAsync(slot, slot.Provider);
+        }
         ConcurrentDictionary<string, Dictionary<string, JObject>> listing = new();
         foreach (string subtype in Program.T2IModelSets.Keys)
         {
