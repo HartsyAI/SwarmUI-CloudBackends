@@ -85,6 +85,7 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             ["startup_grace_seconds"] = request.StartupGraceSeconds,
             ["max_lease_seconds"] = await LeaseSecondsAsync(request.MaxLeaseSeconds, cancel)
         };
+        cancel.ThrowIfCancellationRequested();
         string jobId = await SubmitJobAsync(input, CancellationToken.None);
         Logs.Info($"{Tag} Lease job {jobId} submitted for endpoint {endpointId}.");
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec);
@@ -662,10 +663,11 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     }
 
     /// <summary>Submits an async job and returns its ID.</summary>
-    async Task<string> SubmitJobAsync(JObject input, CancellationToken cancel)
+    internal async Task<string> SubmitJobAsync(JObject input, CancellationToken cancel, HttpClient client = null)
     {
         JObject payload = new() { ["input"] = input };
-        using HttpResponseMessage response = await HttpRetry.SendAsync(Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/run", payload), Tag, cancel);
+        // A lost response can mean a paid job already exists. Never replay an ambiguous submission.
+        using HttpResponseMessage response = await HttpRetry.SendAsync(client ?? Http, () => Request(HttpMethod.Post, $"https://api.runpod.ai/v2/{endpointId}/run", payload), Tag, cancel, idempotent: false);
         JObject result = await ReadJsonAsync(response, "/run", cancel);
         return result["id"]?.ToString() ?? throw new SwarmReadableErrorException($"RunPod did not return a job ID for the lease request.");
     }
