@@ -11,6 +11,9 @@ public class WorkerSlot
     /// <summary>The provider that created the lease, always used to renew, check and release it, even after the backend rebuilds its own provider (for example on an API key change), since the lease belongs to this one's account.</summary>
     public ICloudProvider Provider;
 
+    /// <summary>Held from before lease submission through provider release.</summary>
+    internal IDisposable Capacity;
+
     /// <summary>The address this extension (and the child) connects to: the worker's URL, or a local TLS relay to it.</summary>
     public string ConnectUrl;
 
