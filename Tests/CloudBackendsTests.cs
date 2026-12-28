@@ -88,6 +88,31 @@ public class RoutingTests
     }
 
     [Test]
+    public void RollingStartLimitsIncludeWithdrawalsButNotCapacityMisses()
+    {
+        long now = 0;
+        FleetCapacity fleet = new(1, 2, 3, () => now);
+        using (IDisposable first = fleet.TryAcquire())
+        {
+            Assert.That(first, Is.Not.Null);
+            Assert.That(fleet.TryAcquire(out bool limited), Is.Null);
+            Assert.That(limited, Is.False);
+        }
+        now = 10;
+        fleet.TryAcquire().Dispose();
+        Assert.That(fleet.TryAcquire(out bool hourly), Is.Null);
+        Assert.That(hourly, Is.True);
+        now = 3_600_000;
+        fleet.TryAcquire().Dispose();
+        now = 86_399_999;
+        Assert.That(fleet.TryAcquire(out bool daily), Is.Null);
+        Assert.That(daily, Is.True);
+        now++;
+        fleet.TryAcquire().Dispose();
+        Assert.That(fleet.Reserved, Is.Zero);
+    }
+
+    [Test]
     public void BurstAcrossOwnersCannotExceedSharedCapacity()
     {
         FleetCapacity fleet = new(4);

@@ -1,10 +1,14 @@
 namespace Hartsy.Extensions.CloudBackends.Core;
 
 /// <summary>Process-wide serverless admission across owners, cards and providers, including model discovery.</summary>
-internal sealed class FleetCapacity(int limit)
+internal sealed class FleetCapacity(int limit, int hourly = int.MaxValue, int daily = int.MaxValue, Func<long> clock = null)
 {
-    public static readonly FleetCapacity Shared = new(ParseLimit(Environment.GetEnvironmentVariable("SWARM_CLOUD_MAX_WORKERS")));
+    public static readonly FleetCapacity Shared = new(ParseLimit(Environment.GetEnvironmentVariable("SWARM_CLOUD_MAX_WORKERS")),
+        ParseLimit(Environment.GetEnvironmentVariable("SWARM_CLOUD_MAX_STARTS_PER_HOUR")),
+        ParseLimit(Environment.GetEnvironmentVariable("SWARM_CLOUD_MAX_STARTS_PER_DAY")));
     readonly SemaphoreSlim available = new(limit, int.MaxValue);
+    readonly Queue<long> hour = new(), day = new();
+    readonly object gate = new();
     public int Limit => limit;
     public int Reserved => limit - available.CurrentCount;
 
@@ -17,7 +21,38 @@ internal sealed class FleetCapacity(int limit)
         return int.TryParse(value, out int count) && count >= 0 ? count : 0;
     }
 
-    public IDisposable TryAcquire() => available.Wait(0) ? new Reservation(available) : null;
+    public IDisposable TryAcquire() => TryAcquire(out _);
+
+    public IDisposable TryAcquire(out bool rateLimited)
+    {
+        lock (gate)
+        {
+            long now = clock?.Invoke() ?? Environment.TickCount64;
+            while (hour.TryPeek(out long firstHour) && now - firstHour >= 3_600_000)
+            {
+                hour.Dequeue();
+            }
+            while (day.TryPeek(out long firstDay) && now - firstDay >= 86_400_000)
+            {
+                day.Dequeue();
+            }
+            rateLimited = hour.Count >= hourly || day.Count >= daily;
+            if (rateLimited || !available.Wait(0))
+            {
+                return null;
+            }
+            // A failed or withdrawn startup may already have incurred provider charges.
+            if (hourly != int.MaxValue)
+            {
+                hour.Enqueue(now);
+            }
+            if (daily != int.MaxValue)
+            {
+                day.Enqueue(now);
+            }
+            return new Reservation(available);
+        }
+    }
 
     sealed class Reservation(SemaphoreSlim owner) : IDisposable
     {

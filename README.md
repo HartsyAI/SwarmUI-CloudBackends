@@ -4,6 +4,12 @@ Run your [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) generations on c
 
 By Hartsy. MIT licensed.
 
+### Optional serverless limits
+
+Set `SWARM_CLOUD_MAX_WORKERS` for concurrent reservations and `SWARM_CLOUD_MAX_STARTS_PER_HOUR` or `SWARM_CLOUD_MAX_STARTS_PER_DAY` for rolling start limits. Each Swarm process shares its limits across providers, cards, owners and discovery. An unset limit is unlimited. Zero or malformed values disable new reservations. Existing workers remain available.
+
+Start attempts count even when cancelled or unsuccessful. A busy fleet that cannot reserve a slot consumes no start. Counters reset on restart. Keep provider caps in place as these controls cannot enforce a monetary budget or coordinate separate processes.
+
 ## Providers
 
 | Provider | What it is | Billing | Best for |
