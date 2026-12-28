@@ -258,6 +258,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         Lifetime.Dispose();
         Lifetime = new CancellationTokenSource();
         LoadModelCache();
+        LoadFeatureCache();
         MaxUsages = Math.Max(4, MaxWorkers * 4);
         CanLoadModels = true;
         Status = BackendStatus.RUNNING;
@@ -742,7 +743,6 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 everAnswered = true;
                 JObject[] backends = [.. data.Properties().Select(p => p.Value).OfType<JObject>()];
                 everSawBackend |= backends.Length > 0;
-                UpdateFeaturesFromWorker(data);
                 string state = string.Join(", ", backends.Select(b => $"{b["type"]}={b["status"]}"));
                 if (state != lastState)
                 {
@@ -753,6 +753,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 bool anyLoading = backends.Any(b => b["status"]?.ToString() == "loading");
                 if (anyRunning && !anyLoading)
                 {
+                    UpdateFeaturesFromWorker(data, provider.FeatureRevision);
                     return;
                 }
                 bool allFailed = backends.Length > 0 && backends.All(b => b["status"]?.ToString() is "errored" or "disabled");
@@ -799,7 +800,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>Replaces <see cref="RemoteFeatureCombo"/> with what a worker's ListBackends response advertises. Every worker of an endpoint runs the same image, so the newest report wins and a dropped feature stops being advertised
     /// instead of routing requests no worker can serve. The set is kept while no worker runs, so a sleeping endpoint still advertises what its workers last did.</summary>
-    void UpdateFeaturesFromWorker(JObject backendData)
+    void UpdateFeaturesFromWorker(JObject backendData, string revision)
     {
         HashSet<string> features = ["text2image"];
         foreach (JToken backend in backendData.Values())
@@ -809,13 +810,49 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 features.UnionWith(arr.Select(f => f.ToString()));
             }
         }
-        foreach (string f in features)
+        RemoteFeatureCombo = new(features.ToDictionary(f => f));
+        if (revision is null)
         {
-            RemoteFeatureCombo.TryAdd(f, f);
+            return;
         }
-        foreach (string f in RemoteFeatureCombo.Keys.Where(f => !features.Contains(f)))
+        try
         {
-            RemoteFeatureCombo.TryRemove(f, out _);
+            JObject entry = new() { ["revision"] = revision, ["features"] = new JArray(features.Order()) };
+            Owner?.SaveGenericData("cloudbackends", FeatureCacheKey, entry.ToString(Newtonsoft.Json.Formatting.None));
+        }
+        catch (Exception ex)
+        {
+            Logs.Debug($"[{CloudProviderName}] Failed to save worker features: {ex.Message}");
+        }
+    }
+
+    string FeatureCacheKey => $"features_{ModelCacheKey}";
+
+    internal static string[] ReadFeatures(string raw, string revision)
+    {
+        if (revision is null || string.IsNullOrEmpty(raw))
+        {
+            return [];
+        }
+        JObject obj = JObject.Parse(raw);
+        if ((string)obj["revision"] != revision || obj["features"] is not JArray features || features.Any(f => f.Type != JTokenType.String))
+        {
+            return [];
+        }
+        return [.. features.Values<string>().Distinct()];
+    }
+
+    void LoadFeatureCache()
+    {
+        RemoteFeatureCombo = new();
+        try
+        {
+            string[] features = ReadFeatures(Owner?.GetGenericData("cloudbackends", FeatureCacheKey), Provider.FeatureRevision);
+            RemoteFeatureCombo = new(features.ToDictionary(f => f));
+        }
+        catch (Exception ex)
+        {
+            Logs.Debug($"[{CloudProviderName}] Ignoring unreadable worker features: {ex.Message}");
         }
     }
 
@@ -963,6 +1000,8 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     public void ClearModelCache()
     {
         Owner?.DeleteGenericData("cloudbackends", ModelCacheKey);
+        Owner?.DeleteGenericData("cloudbackends", FeatureCacheKey);
+        RemoteFeatureCombo = new();
         RemoteModels = null;
         Models = null;
         try
@@ -980,6 +1019,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     public async Task RefreshModelsFromWorkerAsync()
     {
         WorkerSlot slot = await GetDiscoverySlotAsync();
+        // Discovery may reuse a live worker after the owner cleared the endpoint cache.
+        if (RemoteFeatureCombo.IsEmpty)
+        {
+            await WaitForWorkerBackendsLoadedAsync(slot, slot.Provider);
+        }
         ConcurrentDictionary<string, Dictionary<string, JObject>> listing = new();
         foreach (string subtype in Program.T2IModelSets.Keys)
         {
