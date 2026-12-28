@@ -411,7 +411,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 }
                 throw new SwarmReadableErrorException($"{CloudProviderName} worker startup failed repeatedly. New leases are paused for up to one minute.");
             }
-            capacity = FleetCapacity.Shared.TryAcquire();
+            capacity = FleetCapacity.Shared.TryAcquire(out bool rateLimited);
+            if (rateLimited && Slots.Length == 0 && PendingAcquires == 0)
+            {
+                throw new SwarmReadableErrorException("The serverless worker start limit has been reached. Try again later.");
+            }
             if (capacity is null)
             {
                 return false;
