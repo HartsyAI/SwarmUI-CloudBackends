@@ -57,6 +57,20 @@ public class WorkerConfigTests
 public class RoutingTests
 {
     [Test]
+    public void VerifiedInventoryNeedsTheRequestedCheckpoint()
+    {
+        ConcurrentDictionary<string, List<string>> models = new();
+        Assert.That(CloudBackendBase.HasCheckpoint(null, "base"), Is.False);
+        models["LoRA"] = ["base.safetensors"];
+        Assert.That(CloudBackendBase.HasCheckpoint(models, "base"), Is.False);
+        models["Stable-Diffusion"] = ["family/base.safetensors"];
+        Assert.That(CloudBackendBase.HasCheckpoint(models, "base"), Is.False);
+        Assert.That(CloudBackendBase.HasCheckpoint(models, "family/base"), Is.True);
+        Assert.That(CloudBackendBase.HasCheckpoint(models, "family/base.safetensors"), Is.True);
+        Assert.That(CloudBackendBase.HasCheckpoint(models, null), Is.False);
+    }
+
+    [Test]
     public void FailedAcquisitionsPauseThenRecover()
     {
         CloudBackendBase.AcquisitionHealth health = new();
