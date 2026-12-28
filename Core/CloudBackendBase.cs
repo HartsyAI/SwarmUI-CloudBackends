@@ -371,6 +371,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             }
             if (health.CoolingDown(Environment.TickCount64))
             {
+                if (Slots.Length > 0 || PendingAcquires > 0)
+                {
+                    return false;
+                }
                 throw new SwarmReadableErrorException($"{CloudProviderName} worker startup failed repeatedly. New leases are paused for up to one minute.");
             }
             capacity = FleetCapacity.Shared.TryAcquire();
