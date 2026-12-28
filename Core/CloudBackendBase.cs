@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using FreneticUtilities.FreneticDataSyntax;
 using FreneticUtilities.FreneticExtensions;
 using Newtonsoft.Json.Linq;
@@ -185,7 +186,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             foreach (BackendHandler.T2IBackendData data in Handler.EnumerateT2IBackends)
             {
                 AbstractT2IBackend backend = data.Backend;
-                if (backend is CloudBackendBase or CloudBackendsBackend || !backend.IsEnabled || backend.Status != BackendStatus.RUNNING || backend.MaxUsages <= 0 || data.CheckIsInUse)
+                if (backend is CloudBackendBase or CloudBackendsBackend || !backend.IsEnabled || backend.ShutDownReserve || backend.Reservations != 0 || backend.Status != BackendStatus.RUNNING || backend.MaxUsages <= 0 || data.CheckIsInUse)
                 {
                     continue;
                 }
@@ -197,7 +198,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     continue;
                 }
-                if (CanServe(data, input))
+                if (T2IEngine.BackendMatcherFor(input)(data))
                 {
                     return true;
                 }
@@ -404,21 +405,43 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
     }
 
+    // Swarm resubmits the same input on redirect. Limit each request to one rematch even
+    // if a competing request wins the newly free local slot before the scheduler runs.
+    static readonly ConditionalWeakTable<T2IParamInput, Rematch> Rematches = new();
+
+    internal sealed class Rematch
+    {
+        int used;
+
+        internal bool TryTake(bool automatic, Func<bool> available)
+        {
+            return automatic && Volatile.Read(ref used) == 0 && available() && Interlocked.CompareExchange(ref used, 1, 0) == 0;
+        }
+    }
+
     /// <summary>Finds a mirrored backend to hand this request to, leasing another worker if every current one is busy and there is room. While a new worker is starting, a current worker that frees up first takes the request instead.
     /// Interrupting the generation withdraws a lease still waiting for a worker; a spare lease still starting when this ends is left to finish in the background, withdrawn or kept as a slot if a worker was already assigned.
     /// An idle worker that refuses the request will keep refusing it, so after 30s the reason is reported instead of waiting out the timeout. If the provider holds all the workers it can, the request waits for one of them.</summary>
-    async Task<T2IBackendAccess> ClaimGeneratorAsync(T2IParamInput input)
+    async Task<T2IBackendAccess> ClaimGeneratorAsync(T2IParamInput input, bool canRedirect = false)
     {
         LeaseRequest request = MakeLeaseRequest();
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec + 60);
         using CancellationTokenSource withdraw = CancellationTokenSource.CreateLinkedTokenSource(input.InterruptToken, Program.GlobalProgramCancel);
         Task<WorkerSlot> acquiring = null;
         DateTime? refusedSince = null;
+        bool automatic = canRedirect && IsAnyBackendType(input) && !input.TryGet(T2IParamTypes.ExactBackendID, out string _);
+        Rematch rematch = Rematches.GetValue(input, _ => new Rematch());
+        bool LocalAvailable() => LocalBackendCanServe(input);
         try
         {
             while (DateTime.UtcNow < deadline)
             {
-                T2IBackendAccess access = await TryClaimAsync(input, allowBusy: acquiring is null && PendingAcquires == 0 && Slots.Length >= MaxWorkers);
+                withdraw.Token.ThrowIfCancellationRequested();
+                if (rematch.TryTake(automatic, LocalAvailable))
+                {
+                    throw new AbstractBackend.PleaseRedirectException();
+                }
+                T2IBackendAccess access = await TryClaimAsync(input);
                 if (access is not null)
                 {
                     return access;
@@ -449,7 +472,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} could not get a worker for this request.");
                 }
-                await Task.Delay(request.PollIntervalMs, withdraw.Token);
+                await Task.Delay(Math.Min(250, request.PollIntervalMs), withdraw.Token);
             }
             throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} had no worker able to take this request within {request.StartupTimeoutSec}s.");
         }
@@ -480,18 +503,14 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         return reason;
     }
 
-    /// <summary>Picks and claims a mirrored backend that can serve the request, atomically. Null if none is available. At capacity it queues on the least-used worker backend rather than waiting here, since its own queue is the right place.</summary>
-    async Task<T2IBackendAccess> TryClaimAsync(T2IParamInput input, bool allowBusy)
+    /// <summary>Only claim free worker slots. Waiting here keeps the request eligible for local reassignment.</summary>
+    async Task<T2IBackendAccess> TryClaimAsync(T2IParamInput input)
     {
         await SlotLock.WaitAsync(Program.GlobalProgramCancel);
         try
         {
             List<BackendHandler.T2IBackendData> candidates = [.. Slots.SelectMany(s => s.RunningGrandchildren).Where(d => CanServe(d, input))];
             BackendHandler.T2IBackendData pick = candidates.Where(d => !d.CheckIsInUse).OrderBy(d => d.Usages).FirstOrDefault();
-            if (pick is null && allowBusy)
-            {
-                pick = candidates.OrderBy(d => d.Usages).FirstOrDefault();
-            }
             return pick is null ? null : new T2IBackendAccess(pick);
         }
         finally
@@ -1112,7 +1131,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             CheckPermission(user_input.SourceSession);
         }
-        using T2IBackendAccess access = await ClaimGeneratorAsync(user_input);
+        using T2IBackendAccess access = await ClaimGeneratorAsync(user_input, canRedirect: true);
         await access.Backend.GenerateLive(user_input, batchId, takeOutput);
     }
 
