@@ -88,6 +88,32 @@ public class RoutingTests
     }
 
     [Test]
+    public void AutomaticMatchingRespectsBudgetsWithoutSpendingStarts()
+    {
+        long now = 0;
+        FleetCapacity fleet = new(1, 1, 2, () => now);
+        Assert.That(new FleetCapacity(0).CanServeAutomatically(0, 0), Is.False);
+        Assert.That(new FleetCapacity(1, 0).CanServeAutomatically(0, 0), Is.False);
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.That(fleet.CanServeAutomatically(0, 0), Is.True);
+        }
+        using (IDisposable lease = fleet.TryAcquire())
+        {
+            Assert.That(fleet.CanServeAutomatically(0, 1), Is.True);
+            Assert.That(fleet.CanServeAutomatically(1, 0), Is.True);
+        }
+        Assert.That(fleet.CanServeAutomatically(0, 0), Is.False);
+        now = 3_600_000;
+        Assert.That(fleet.CanServeAutomatically(0, 0), Is.True);
+        fleet.TryAcquire().Dispose();
+        now += 3_600_000;
+        Assert.That(fleet.CanServeAutomatically(0, 0), Is.False);
+        now = 86_400_000;
+        Assert.That(fleet.CanServeAutomatically(0, 0), Is.True);
+    }
+
+    [Test]
     public void RollingStartLimitsIncludeWithdrawalsButNotCapacityMisses()
     {
         long now = 0;
@@ -165,6 +191,18 @@ public class RoutingTests
     public void RejectsAmbiguousGpuAssignments(string config)
     {
         Assert.Throws<FormatException>(() => new SharedGpuGroups(config));
+    }
+
+    [Test]
+    public void BudgetRaceAndLocalAvailabilityShareOneRematch()
+    {
+        CloudBackendBase.Rematch race = new();
+        Assert.That(race.TryTake(), Is.True);
+        Assert.That(race.TryTake(true, () => true), Is.False);
+        Assert.That(race.TryTake(), Is.False);
+        CloudBackendBase.Rematch local = new();
+        Assert.That(local.TryTake(true, () => true), Is.True);
+        Assert.That(local.TryTake(), Is.False);
     }
 
     [Test]

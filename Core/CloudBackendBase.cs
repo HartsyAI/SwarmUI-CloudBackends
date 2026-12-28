@@ -198,11 +198,17 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             return false;
         }
         WorkerSlot[] slots = Slots;
+        int pending = Volatile.Read(ref PendingAcquires);
+        if (!input.TryGet(T2IParamTypes.ExactBackendID, out string _) && !FleetCapacity.Shared.CanServeAutomatically(slots.Length, pending))
+        {
+            input.RefusalReasons.Add("The serverless worker start limit has been reached.");
+            return false;
+        }
         if (slots.Any(s => s.RunningGrandchildren.Any(d => !d.CheckIsInUse && CanServe(d, input))))
         {
             return false;
         }
-        return !health.CoolingDown(Environment.TickCount64) && ShouldTakeRequest(slots.Length, PendingAcquires, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
+        return !health.CoolingDown(Environment.TickCount64) && ShouldTakeRequest(slots.Length, pending, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
     }
 
     /// <summary>Whether to take a request no free worker backend can serve. At capacity with workers up it waits on their backends instead of starting another lease; before any worker is up it is taken anyway, so it queues here and the lease underway serves it.</summary>
@@ -390,7 +396,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>Reserves room for one more lease if <see cref="MaxWorkers"/> allows it. Every call that returns true must be
     /// followed by exactly one <see cref="AcquireSlotAsync"/>, which releases the reservation when it finishes.</summary>
-    internal bool TryReserveLease(out IDisposable capacity)
+    internal bool TryReserveLease(out IDisposable capacity, Rematch automaticRematch = null)
     {
         capacity = null;
         lock (ReserveLock)
@@ -414,6 +420,12 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             capacity = FleetCapacity.Shared.TryAcquire(out bool rateLimited);
             if (rateLimited && Slots.Length == 0 && PendingAcquires == 0)
             {
+                // Another request may have spent the final start since matching. Let Swarm queue
+                // on compatible local backends. Never redirect discovery or an explicit target.
+                if (automaticRematch?.TryTake() == true)
+                {
+                    throw new AbstractBackend.PleaseRedirectException();
+                }
                 throw new SwarmReadableErrorException("The serverless worker start limit has been reached. Try again later.");
             }
             if (capacity is null)
@@ -507,9 +519,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     {
         int used;
 
+        internal bool TryTake() => Interlocked.CompareExchange(ref used, 1, 0) == 0;
+
         internal bool TryTake(bool automatic, Func<bool> available)
         {
-            return automatic && Volatile.Read(ref used) == 0 && available() && Interlocked.CompareExchange(ref used, 1, 0) == 0;
+            return automatic && Volatile.Read(ref used) == 0 && available() && TryTake();
         }
     }
 
@@ -553,7 +567,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     attaching = null;
                 }
-                if (acquiring is null && attaching is null && refusal is null && TryReserveLease(out IDisposable capacity))
+                if (acquiring is null && attaching is null && refusal is null && TryReserveLease(out IDisposable capacity, automatic ? rematch : null))
                 {
                     acquiring = AcquireSlotAsync(withdraw.Token, capacity);
                 }
