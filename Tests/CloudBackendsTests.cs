@@ -57,6 +57,23 @@ public class WorkerConfigTests
 public class RoutingTests
 {
     [Test]
+    public void FailedAcquisitionsPauseThenRecover()
+    {
+        CloudBackendBase.AcquisitionHealth health = new();
+        health.RecordFailure(1);
+        health.RecordFailure(2);
+        Assert.That(health.CoolingDown(3), Is.False);
+        health.RecordFailure(3);
+        Assert.That(health.CoolingDown(60_002), Is.True);
+        Assert.That(health.CoolingDown(60_003), Is.False);
+        health.RecordFailure(60_004);
+        Assert.That(health.CoolingDown(60_005), Is.True);
+        health.Reset();
+        health.RecordFailure(60_006);
+        Assert.That(health.CoolingDown(60_007), Is.False);
+    }
+
+    [Test]
     public void BurstAcrossOwnersCannotExceedSharedCapacity()
     {
         FleetCapacity fleet = new(4);
