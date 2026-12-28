@@ -51,6 +51,7 @@ public class CloudBackends : Extension
     public override void OnInit()
     {
         CloudBackendTypes.Init();
+        SharedGpuGroups.Register();
         Program.Backends.RegisterBackendType<CloudBackendsBackend>("cloud_backends", "Cloud Backends", "Rents GPU capacity from RunPod or Vast.ai. Enable one or more providers in the settings below.", CanLoadFast: true);
         RegisterApiKey("runpod_api", "RunPod", "https://console.runpod.io/user/credentials",
             "Enter your RunPod API key. Create one in <a href='https://console.runpod.io/user/credentials' target='_blank'>RunPod Credentials</a>. Used for both Serverless and GPU Pod backends.");
