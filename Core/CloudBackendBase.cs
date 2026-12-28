@@ -330,11 +330,21 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>Reserves room for one more lease if <see cref="MaxWorkers"/> allows it. Every call that returns true must be
     /// followed by exactly one <see cref="AcquireSlotAsync"/>, which releases the reservation when it finishes.</summary>
-    internal bool TryReserveLease()
+    internal bool TryReserveLease(out IDisposable capacity)
     {
+        capacity = null;
         lock (ReserveLock)
         {
             if (ShuttingDown || Slots.Length + PendingAcquires >= MaxWorkers)
+            {
+                return false;
+            }
+            if (FleetCapacity.Shared.Limit == 0)
+            {
+                throw new SwarmReadableErrorException("New serverless workers are disabled by SWARM_CLOUD_MAX_WORKERS.");
+            }
+            capacity = FleetCapacity.Shared.TryAcquire();
+            if (capacity is null)
             {
                 return false;
             }
@@ -347,13 +357,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// If <paramref name="cancel"/> fires, or shutdown begins, before the provider assigns a worker, the lease is withdrawn; after that the worker is kept as a slot, since it is already paid for, unless the backend is shutting down, in which case it is released.
     /// The slot is added under <see cref="SlotLock"/>, the same lock Shutdown and a key change release under, so a worker is either added before they release every slot or never added. A lease from a provider since replaced
     /// (the owner changed their API key mid-start) belongs to the old key's account and is released through the provider it came from. Shutdown leaves the provider to the last lease still starting, which disposes it.</summary>
-    public async Task<WorkerSlot> AcquireSlotAsync(CancellationToken cancel)
+    async Task<WorkerSlot> AcquireSlotAsync(CancellationToken cancel, IDisposable capacity)
     {
         CloudWorkerInfo worker = null;
         ICloudProvider provider = null;
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, Lifetime.Token);
         try
         {
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, Lifetime.Token);
             await RefreshProviderIfKeyChangedAsync();
             provider = Provider ?? throw new SwarmReadableErrorException("This cloud backend is shutting down.");
             worker = await provider.AcquireWorkerAsync(MakeLeaseRequest(), linked.Token);
@@ -371,7 +381,9 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             {
                 if (!ShuttingDown && ReferenceEquals(Provider, provider))
                 {
+                    slot.Capacity = capacity;
                     Slots = [.. Slots, slot];
+                    capacity = null;
                     added = true;
                 }
             }
@@ -394,6 +406,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         finally
         {
+            capacity?.Dispose();
             int remaining;
             lock (ReserveLock)
             {
@@ -453,9 +466,9 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} workers cannot run this request: {refusal}");
                 }
-                if (acquiring is null && TryReserveLease())
+                if (acquiring is null && TryReserveLease(out IDisposable capacity))
                 {
-                    acquiring = AcquireSlotAsync(withdraw.Token);
+                    acquiring = AcquireSlotAsync(withdraw.Token, capacity);
                 }
                 else if (acquiring is not null && acquiring.IsCompleted)
                 {
@@ -469,7 +482,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                     }
                     acquiring = null;
                 }
-                else if (acquiring is null && Slots.Length == 0 && PendingAcquires == 0)
+                else if (ShuttingDown)
                 {
                     throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} could not get a worker for this request.");
                 }
@@ -544,9 +557,29 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     async Task DetachAndReleaseAsync(WorkerSlot slot, string reason)
     {
         slot.Removing = true;
-        List<KeyValuePair<string, Dictionary<string, JObject>>> models = ModelListsOf(slot);
-        await CloudChildBackend.DetachAsync(Handler, slot.Child, slot.Provider.ProviderName);
-        await slot.Provider.ReleaseLeaseAsync(slot.Worker);
+        List<KeyValuePair<string, Dictionary<string, JObject>>> models;
+        try
+        {
+            models = ModelListsOf(slot);
+        }
+        finally
+        {
+            try
+            {
+                await CloudChildBackend.DetachAsync(Handler, slot.Child, slot.Provider.ProviderName);
+            }
+            finally
+            {
+                try
+                {
+                    await slot.Provider.ReleaseLeaseAsync(slot.Worker);
+                }
+                finally
+                {
+                    slot.Capacity?.Dispose();
+                }
+            }
+        }
         Logs.Info($"[{slot.Provider.ProviderName}] Released worker {slot.Worker.WorkerId} ({reason}); {Slots.Length} worker(s) left.");
         if (models is not null)
         {
@@ -1080,9 +1113,9 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     return existing;
                 }
-                if (TryReserveLease())
+                if (TryReserveLease(out IDisposable capacity))
                 {
-                    return await AcquireSlotAsync(CancellationToken.None);
+                    return await AcquireSlotAsync(CancellationToken.None, capacity);
                 }
                 if (ShuttingDown)
                 {

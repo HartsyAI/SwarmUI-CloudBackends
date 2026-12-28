@@ -57,6 +57,41 @@ public class WorkerConfigTests
 public class RoutingTests
 {
     [Test]
+    public void BurstAcrossOwnersCannotExceedSharedCapacity()
+    {
+        FleetCapacity fleet = new(4);
+        ConcurrentBag<IDisposable> held = new();
+        Parallel.For(0, 100, _ =>
+        {
+            if (fleet.TryAcquire() is IDisposable reservation)
+            {
+                held.Add(reservation);
+            }
+        });
+        Assert.That(held.Count, Is.EqualTo(4));
+        Assert.That(fleet.Reserved, Is.EqualTo(4));
+        Assert.That(fleet.TryAcquire(), Is.Null);
+        Parallel.ForEach(held, slot =>
+        {
+            slot.Dispose();
+            slot.Dispose();
+        });
+        Assert.That(fleet.Reserved, Is.Zero);
+        using IDisposable next = fleet.TryAcquire();
+        Assert.That(next, Is.Not.Null);
+    }
+
+    [TestCase(null, int.MaxValue)]
+    [TestCase("0", 0)]
+    [TestCase("3", 3)]
+    [TestCase("-1", 0)]
+    [TestCase("invalid", 0)]
+    public void ExplicitFleetLimitFailsClosed(string raw, int limit)
+    {
+        Assert.That(FleetCapacity.ParseLimit(raw), Is.EqualTo(limit));
+    }
+
+    [Test]
     public void BusyPeerReservesOnlyItsOwnDevice()
     {
         SharedGpuGroups groups = new("0,12;3,4");

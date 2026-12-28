@@ -55,6 +55,10 @@ RunPod's load-balancing endpoints were considered and rejected: no session affin
 - **Maintenance** (`OnTick`, every 5 s): renews in-use leases (throttled per slot) and checks each lease every 15 s; a lease that has ended is removed (model list kept, child detached, lease released).
 - **Models**: `LoadModel` never leases (the worker loads the model as part of the generation). The model list is adopted from a slot's child when it is removed (each reported model type's list replaces the old one), and saved per user and endpoint with `SaveGenericData` (names plus a few small fields, never previews). `RemoteModels` feeds the model browser via `ExtraModelProviders`.
 
+## Shared serverless limit
+
+Set `SWARM_CLOUD_MAX_WORKERS` on the Swarm process to limit concurrent serverless reservations across cards, accounts and providers. Each acquisition, including model discovery, reserves a slot before submitting a lease and holds it through cleanup. An unset value leaves per-card and provider limits in effect. Zero or invalid values disable new leases. Restart the process to change this setting. It only counts reservations in this process. Keep provider-side limits in place for other hosts, orphaned leases and failures during provider cleanup.
+
 ## Local devices shared by generation backends
 
 For a host running multiple image engines on one GPU, set OverQueue to 0 on each and set the Swarm process environment variable `SWARM_CLOUD_GPU_GROUPS` before startup. For example, `0,12;3,4` groups backend IDs 0 and 12 on one GPU and 3 and 4 on another. Use the local backend IDs shown on the server page. Omit this variable to keep independent scheduling. The extension excludes a sibling while a group member is reserved for model loading or generating. Direct workloads outside the Swarm scheduler still need their own coordination.
