@@ -45,6 +45,10 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
     public override bool IsValidForThisBackend(T2IParamInput input)
     {
         ICloudBackend root = FindCloudRoot();
+        if (root is CloudBackendBase serverless && !serverless.InventoryAllows(input))
+        {
+            return false;
+        }
         string requester = input.SourceSession?.User?.UserID;
         if (root is not null && requester is not null)
         {

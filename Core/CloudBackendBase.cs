@@ -49,6 +49,20 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Leased workers. Read freely from snapshots; modify only under <see cref="SlotLock"/>.</summary>
     public volatile WorkerSlot[] Slots = [];
 
+    internal static readonly bool RequireInventory = Environment.GetEnvironmentVariable("SWARM_CLOUD_REQUIRE_INVENTORY") == "1";
+
+    internal static bool HasCheckpoint(ConcurrentDictionary<string, List<string>> inventory, string model)
+    {
+        return !string.IsNullOrWhiteSpace(model) && inventory is not null
+            && inventory.TryGetValue("Stable-Diffusion", out List<string> names)
+            && (names.Contains(model) || names.Contains($"{model}.safetensors"));
+    }
+
+    internal bool InventoryAllows(T2IParamInput input)
+    {
+        return !RequireInventory || HasCheckpoint(Models, GetModelFromInput(input));
+    }
+
     // A failed image or exhausted endpoint should not keep accepting automatic leases in a loop.
     internal sealed class AcquisitionHealth
     {
@@ -170,6 +184,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             input.RefusalReasons.Add($"{CloudProviderName ?? "Cloud"} backend #{BackendData?.ID} belongs to another user. Your own is created automatically once your API key is set in User Settings.");
             return false;
         }
+        if (!InventoryAllows(input))
+        {
+            input.RefusalReasons.Add("Cloud checkpoint availability is unverified. Discover models on this endpoint first.");
+            return false;
+        }
         if (!IsAnyBackendType(input))
         {
             return true;
@@ -219,7 +238,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     continue;
                 }
-                if (model is not null && (backend.Models is null || !backend.Models.TryGetValue("Stable-Diffusion", out List<string> names) || (!names.Contains(model) && !names.Contains($"{model}.safetensors"))))
+                if (model is not null && !HasCheckpoint(backend.Models, model))
                 {
                     continue;
                 }
@@ -240,6 +259,21 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Whether a backend would accept this request, asked the way core would. A mirrored backend pins its remote backend by ID, so a request it would refuse fails outright instead of being re-routed.</summary>
     static bool CanServe(BackendHandler.T2IBackendData data, T2IParamInput input)
     {
+        // For automatic routing include the same component and model checks as a direct warm dispatch.
+        // Explicit provider targets cannot match the different type or ID of a mirrored worker.
+        if (IsAnyBackendType(input) && !input.TryGet(T2IParamTypes.ExactBackendID, out string _))
+        {
+            HashSet<string> reasons = [.. input.RefusalReasons];
+            try
+            {
+                return T2IEngine.BackendMatcherFor(input)(data);
+            }
+            finally
+            {
+                input.RefusalReasons.Clear();
+                input.RefusalReasons.UnionWith(reasons);
+            }
+        }
         HashSet<string> features = [.. data.Backend.SupportedFeatures];
         if (input.RequiredFlags.Any(f => !features.Contains(f) && !T2IEngine.DisregardedFeatureFlags.Contains(f)))
         {
@@ -1194,6 +1228,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             ["model_count"] = Models?.Values.Sum(l => l.Count) ?? 0,
             ["workers"] = Slots.Length,
             ["workers_starting"] = PendingAcquires,
+            ["inventory_required"] = RequireInventory,
             ["startup_cooldown"] = health.CoolingDown(Environment.TickCount64),
             ["max_workers"] = MaxWorkers
         };

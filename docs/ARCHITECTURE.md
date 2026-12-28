@@ -57,6 +57,8 @@ RunPod's load-balancing endpoints were considered and rejected: no session affin
 
 ## Shared serverless limit
 
+For a shared installation set `SWARM_CLOUD_REQUIRE_INVENTORY=1` to require a discovered checkpoint before routing a generation to serverless capacity, including warm mirrors. Discover models explicitly after changing endpoint storage. Discovery can lease a worker even when the catalog is empty. Clear the cache before replacing a volume. The checkpoint list alone does not verify that custom nodes and dependencies are installed.
+
 Set `SWARM_CLOUD_MAX_WORKERS` on the Swarm process to limit concurrent serverless reservations across cards, accounts and providers. Each acquisition, including model discovery, reserves a slot before submitting a lease and holds it through cleanup. An unset value leaves per-card and provider limits in effect. Zero or invalid values disable new leases. Restart the process to change this setting. It only counts reservations in this process. Keep provider-side limits in place for other hosts, orphaned leases and failures during provider cleanup.
 
 ## Local devices shared by generation backends
