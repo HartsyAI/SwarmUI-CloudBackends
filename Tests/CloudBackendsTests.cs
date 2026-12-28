@@ -219,6 +219,19 @@ public class RoutingTests
 public class ModelCacheTests
 {
     [Test]
+    public void StrictInventoryMustMatchTheWorkerRevision()
+    {
+        const string raw = "{\"Stable-Diffusion\":{}}";
+        string saved = CloudBackendBase.VersionInventory(raw, "worker@1");
+        Assert.That(CloudBackendBase.InventoryForRevision(saved, "worker@1", true), Is.EqualTo(raw));
+        Assert.That(CloudBackendBase.InventoryForRevision(saved, "worker@2", true), Is.Null);
+        Assert.That(CloudBackendBase.InventoryForRevision(saved, null, true), Is.Null);
+        Assert.That(CloudBackendBase.InventoryForRevision(raw, "worker@1", true), Is.Null);
+        Assert.That(CloudBackendBase.InventoryForRevision(raw, null, false), Is.EqualTo(raw));
+        Assert.That(CloudBackendBase.InventoryForRevision(saved, null, false), Is.EqualTo(raw));
+    }
+
+    [Test]
     public void RestoresFeaturesOnlyForTheVerifiedEndpointRevision()
     {
         string raw = "{revision:'worker@3',features:['text2image','controlnet','controlnet']}";
