@@ -57,6 +57,31 @@ public class WorkerConfigTests
 public class RoutingTests
 {
     [Test]
+    public void RematchesOnlyWhenLocalCapacityReturnsAndOnlyOnce()
+    {
+        CloudBackendBase.Rematch rematch = new();
+        Assert.That(rematch.TryTake(false, () => throw new InvalidOperationException()), Is.False);
+        Assert.That(rematch.TryTake(true, () => false), Is.False);
+        Assert.That(rematch.TryTake(true, () => true), Is.True);
+        Assert.That(rematch.TryTake(true, () => throw new InvalidOperationException()), Is.False);
+    }
+
+    [Test]
+    public void ConcurrentRematchesHaveOneWinner()
+    {
+        CloudBackendBase.Rematch rematch = new();
+        int claims = 0;
+        Parallel.For(0, 64, _ =>
+        {
+            if (rematch.TryTake(true, () => true))
+            {
+                Interlocked.Increment(ref claims);
+            }
+        });
+        Assert.That(claims, Is.EqualTo(1));
+    }
+
+    [Test]
     public void TakesRequestsBeforeAnyWorkerIsUp()
     {
         // No worker running: the request must queue on the cloud backend rather than fail for lack of a candidate.
