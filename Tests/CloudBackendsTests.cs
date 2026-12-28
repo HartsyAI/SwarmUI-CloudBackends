@@ -642,6 +642,17 @@ public class HttpRetryRuleTests
     }
 
     [Test]
+    public void LostRunPodSubmissionIsNotReplayed()
+    {
+        Scripted failing = new(HttpStatusCode.BadGateway, HttpStatusCode.OK);
+        using HttpClient client = new(failing);
+        using RunPodServerlessProvider provider = new("test-key", "test-endpoint");
+        RunPodApiException error = Assert.ThrowsAsync<RunPodApiException>(async () => await provider.SubmitJobAsync(new JObject { ["action"] = "lease" }, default, client));
+        Assert.That(error.Status, Is.EqualTo(502));
+        Assert.That(failing.Calls, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task CreatingRequestsRetryOnlyRateLimits()
     {
         Scripted limited = new(HttpStatusCode.TooManyRequests, HttpStatusCode.OK);
