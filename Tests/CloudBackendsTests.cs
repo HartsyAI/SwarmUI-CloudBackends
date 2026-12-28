@@ -57,6 +57,26 @@ public class WorkerConfigTests
 public class RoutingTests
 {
     [Test]
+    public void BusyPeerReservesOnlyItsOwnDevice()
+    {
+        SharedGpuGroups groups = new("0,12;3,4");
+        bool Busy(int id) => id == 12;
+        Assert.That(groups.Blocked(0, Busy), Is.True);
+        Assert.That(groups.Blocked(12, Busy), Is.False);
+        Assert.That(groups.Blocked(3, Busy), Is.False);
+        Assert.That(groups.Blocked(-2, Busy), Is.False);
+        Assert.That(groups.Blocked(0, _ => false), Is.False);
+    }
+
+    [TestCase("0,12;12,4")]
+    [TestCase("0,-1")]
+    [TestCase("0,invalid")]
+    public void RejectsAmbiguousGpuAssignments(string config)
+    {
+        Assert.Throws<FormatException>(() => new SharedGpuGroups(config));
+    }
+
+    [Test]
     public void RematchesOnlyWhenLocalCapacityReturnsAndOnlyOnce()
     {
         CloudBackendBase.Rematch rematch = new();
