@@ -49,6 +49,31 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Leased workers. Read freely from snapshots; modify only under <see cref="SlotLock"/>.</summary>
     public volatile WorkerSlot[] Slots = [];
 
+    // A failed image or exhausted endpoint should not keep accepting automatic leases in a loop.
+    internal sealed class AcquisitionHealth
+    {
+        int failures;
+        long retryAt;
+
+        public bool CoolingDown(long now) => now < Interlocked.Read(ref retryAt);
+
+        public void RecordFailure(long now)
+        {
+            if (Interlocked.Increment(ref failures) >= 3)
+            {
+                Interlocked.Exchange(ref retryAt, now + 60_000);
+            }
+        }
+
+        public void Reset()
+        {
+            Interlocked.Exchange(ref failures, 0);
+            Interlocked.Exchange(ref retryAt, 0);
+        }
+    }
+
+    readonly AcquisitionHealth health = new();
+
     /// <summary>Guards changes to <see cref="Slots"/> and the pick-and-claim of a mirrored backend.</summary>
     public readonly SemaphoreSlim SlotLock = new(1, 1);
 
@@ -158,7 +183,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             return false;
         }
-        return ShouldTakeRequest(slots.Length, PendingAcquires, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
+        return !health.CoolingDown(Environment.TickCount64) && ShouldTakeRequest(slots.Length, PendingAcquires, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
     }
 
     /// <summary>Whether to take a request no free worker backend can serve. At capacity with workers up it waits on their backends instead of starting another lease; before any worker is up it is taken anyway, so it queues here and the lease underway serves it.</summary>
@@ -255,6 +280,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             return;
         }
         ShuttingDown = false;
+        health.Reset();
         Lifetime.Dispose();
         Lifetime = new CancellationTokenSource();
         LoadModelCache();
@@ -343,6 +369,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             {
                 throw new SwarmReadableErrorException("New serverless workers are disabled by SWARM_CLOUD_MAX_WORKERS.");
             }
+            if (health.CoolingDown(Environment.TickCount64))
+            {
+                throw new SwarmReadableErrorException($"{CloudProviderName} worker startup failed repeatedly. New leases are paused for up to one minute.");
+            }
             capacity = FleetCapacity.Shared.TryAcquire();
             if (capacity is null)
             {
@@ -396,12 +426,20 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 await CloudChildBackend.DetachAsync(Handler, slot.Child, provider.ProviderName);
                 throw new SwarmReadableErrorException("This cloud backend shut down, or its API key changed, while a worker was starting; the worker was released.");
             }
+            health.Reset();
             Logs.Info($"[{provider.ProviderName}] Worker {worker.WorkerId} leased and attached as backend #{slot.Child.ID} ({Slots.Length} worker(s) now).");
             return slot;
         }
-        catch (Exception) when (worker is not null)
+        catch (Exception ex)
         {
-            await provider.ReleaseLeaseAsync(worker);
+            if (!ShuttingDown && !cancel.IsCancellationRequested && ex is not WorkerLimitReachedException && ReferenceEquals(provider, Provider))
+            {
+                health.RecordFailure(Environment.TickCount64);
+            }
+            if (worker is not null && capacity is not null)
+            {
+                await provider.ReleaseLeaseAsync(worker);
+            }
             throw;
         }
         finally
@@ -442,6 +480,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec + 60);
         using CancellationTokenSource withdraw = CancellationTokenSource.CreateLinkedTokenSource(input.InterruptToken, Program.GlobalProgramCancel);
         Task<WorkerSlot> acquiring = null;
+        WorkerSlot attaching = null;
         DateTime? refusedSince = null;
         bool automatic = canRedirect && IsAnyBackendType(input) && !input.TryGet(T2IParamTypes.ExactBackendID, out string _);
         Rematch rematch = Rematches.GetValue(input, _ => new Rematch());
@@ -466,7 +505,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} workers cannot run this request: {refusal}");
                 }
-                if (acquiring is null && TryReserveLease(out IDisposable capacity))
+                // A returned lease can take several ticks to mirror its backends. It still
+                // covers this caller's demand until another request actually claims it.
+                if (attaching is not null && (attaching.InUse || attaching.Removing || !Slots.Contains(attaching)))
+                {
+                    attaching = null;
+                }
+                if (acquiring is null && attaching is null && refusal is null && TryReserveLease(out IDisposable capacity))
                 {
                     acquiring = AcquireSlotAsync(withdraw.Token, capacity);
                 }
@@ -474,7 +519,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     try
                     {
-                        await acquiring;
+                        attaching = await acquiring;
                     }
                     catch (WorkerLimitReachedException ex)
                     {
@@ -1145,6 +1190,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             ["model_count"] = Models?.Values.Sum(l => l.Count) ?? 0,
             ["workers"] = Slots.Length,
             ["workers_starting"] = PendingAcquires,
+            ["startup_cooldown"] = health.CoolingDown(Environment.TickCount64),
             ["max_workers"] = MaxWorkers
         };
     }
