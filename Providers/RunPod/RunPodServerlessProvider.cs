@@ -52,6 +52,15 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
     /// <remarks>Version 1 keepalive jobs are not tied to a worker, so that image is limited to one worker.</remarks>
     public int WorkerLimit() => Version1 ? 1 : int.MaxValue;
 
+    public string FeatureRevision { get; private set; }
+
+    internal static string RevisionOf(JObject endpoint)
+    {
+        string image = (string)endpoint["image"];
+        string version = (string)endpoint["version"];
+        return string.IsNullOrWhiteSpace(image) || string.IsNullOrWhiteSpace(version) ? null : $"{image}@{version}";
+    }
+
     /// <inheritdoc/>
     public string ProviderName => "RunPod Serverless";
 
@@ -538,6 +547,17 @@ public class RunPodServerlessProvider(string apiKey, string endpointId) : ICloud
             throw new SwarmReadableErrorException("No RunPod serverless endpoint ID is set. Set 'EndpointId' in the backend settings.");
         }
         JObject health = await GetJsonAsync($"https://api.runpod.ai/v2/{endpointId}/health", cancel);
+        // Queue-only keys can run workers without permission to read endpoint configuration.
+        using CancellationTokenSource budget = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        budget.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            FeatureRevision = RevisionOf(await GetJsonAsync($"https://api.runpod.io/v2/serverless/{endpointId}", budget.Token));
+        }
+        catch (Exception) when (!cancel.IsCancellationRequested)
+        {
+            FeatureRevision = null;
+        }
         Logs.Debug($"{Tag} Endpoint {endpointId} health: workers={health["workers"]?.ToString(Newtonsoft.Json.Formatting.None)}, jobs={health["jobs"]?.ToString(Newtonsoft.Json.Formatting.None)}");
     }
 

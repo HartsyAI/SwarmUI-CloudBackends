@@ -108,6 +108,19 @@ public class RoutingTests
 public class ModelCacheTests
 {
     [Test]
+    public void RestoresFeaturesOnlyForTheVerifiedEndpointRevision()
+    {
+        string raw = "{revision:'worker@3',features:['text2image','controlnet','controlnet']}";
+        JObject endpoint = new() { ["image"] = "worker", ["version"] = 3 };
+        Assert.That(CloudBackendBase.ReadFeatures(raw, RunPodServerlessProvider.RevisionOf(endpoint)), Is.EquivalentTo(new[] { "controlnet", "text2image" }));
+        endpoint["version"] = 4;
+        Assert.That(CloudBackendBase.ReadFeatures(raw, RunPodServerlessProvider.RevisionOf(endpoint)), Is.Empty);
+        endpoint.Remove("version");
+        Assert.That(CloudBackendBase.ReadFeatures(raw, RunPodServerlessProvider.RevisionOf(endpoint)), Is.Empty);
+        Assert.That(CloudBackendBase.ReadFeatures("{revision:'worker@3',features:[null]}", "worker@3"), Is.Empty);
+    }
+
+    [Test]
     public void RoundTripKeepsNamesAndSmallFieldsOnly()
     {
         Dictionary<string, Dictionary<string, JObject>> models = new()

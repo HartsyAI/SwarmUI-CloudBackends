@@ -30,6 +30,9 @@ public class LeaseRequest
 /// Every worker is held by one lease, a provider-native handle (a RunPod job, a Vast.ai session) that keeps the worker assigned while in use and lets it go when idle, which is what lets the provider's autoscaler see real demand and add workers.</summary>
 public interface ICloudProvider : IDisposable
 {
+    /// <summary>Identity of the verified endpoint configuration. Null disables persistent feature reuse.</summary>
+    string FeatureRevision => null;
+
     /// <summary>Most workers this provider can hold at once, whatever Max Workers says.</summary>
     int WorkerLimit() => int.MaxValue;
 
