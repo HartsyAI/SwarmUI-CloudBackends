@@ -9,6 +9,8 @@ namespace Hartsy.Extensions.CloudBackends.Core;
 /// so the whole tree inherits this ownership gate; without it, core's SwarmSwarmBackend would accept any user's generations on an instance billed to one user's key.</summary>
 public class OwnerBoundSwarmBackend : SwarmSwarmBackend
 {
+    bool matcherPreview;
+
     /// <summary>The cloud backend (serverless or instance) this tree hangs off, through the control swarm's parent. Null if detached.</summary>
     public ICloudBackend FindCloudRoot()
     {
@@ -45,11 +47,18 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
     public override bool IsValidForThisBackend(T2IParamInput input)
     {
         ICloudBackend root = FindCloudRoot();
-        if (root is CloudBackendBase serverless && (!serverless.InventoryAllows(input)
-            || (ModelPreparation.For(serverless, input) is ModelPreparation plan
-                && (plan.Cancel.IsCancellationRequested || !ModelPreparation.Covers(ModelPreparation.Required(input), Models, null, true, out _)))))
+        if (root is CloudBackendBase serverless)
         {
-            return false;
+            if (!serverless.InventoryAllows(input))
+            {
+                return false;
+            }
+            if (ModelPreparation.For(serverless, input) is ModelPreparation plan
+                && (plan.Cancel.IsCancellationRequested || (!matcherPreview && !plan.Verified(TopControl(), input))
+                    || !ModelPreparation.Covers(ModelPreparation.Required(input), Models, null, true, out _)))
+            {
+                return false;
+            }
         }
         string requester = input.SourceSession?.User?.UserID;
         if (root is not null && requester is not null)
@@ -78,6 +87,7 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
     internal BackendHandler.T2IBackendData WithPreparedModels(PreparationFile[] files)
     {
         OwnerBoundSwarmBackend view = (OwnerBoundSwarmBackend)MemberwiseClone();
+        view.matcherPreview = true;
         view.Models = Models is null ? new() : new(Models);
         foreach (PreparationFile file in files)
         {

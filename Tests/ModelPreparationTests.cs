@@ -200,6 +200,15 @@ public class ModelPreparationTests
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.True);
         Assert.That(T2IEngine.BackendMatcherFor(input.Clone())(root.BackendData), Is.False);
         mirror.Models["LoRA"] = [Lora.Name];
+        // A name match cannot prove that this worker has the version registered for this batch.
+        Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
+        Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.True);
+        ModelPreparation preparation = ModelPreparation.Current(session.ID);
+        preparation.Confirm(new OwnerBoundSwarmBackend(), [Model, Lora]);
+        Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
+        preparation.Confirm(control, [Model, Lora with { Sha256 = new string('c', 64) }]);
+        Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
+        preparation.Confirm(control, [Model, Lora]);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.True);
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.False);
         await CloudBackendsWebAPI.CloudEndModelPreparation(session, Id);
@@ -257,10 +266,11 @@ public class ModelPreparationTests
         WorkerSlot slot = Slot();
         ModelPreparation preparation = new(Id, [Model, Lora]);
         int refreshed = 0;
-        await WorkerPreparation.RunAsync(client, slot, preparation, [Lora], _ => Task.FromResult(++refreshed == 1), default, 1);
+        await WorkerPreparation.RunAsync(client, slot, preparation, [Model, Lora], [Lora], _ => Task.FromResult(++refreshed == 1), default, 1);
         Assert.That(gateway.Posts, Has.Count.EqualTo(2));
         Assert.That(JToken.DeepEquals(gateway.Posts[0], gateway.Posts[1]), Is.True);
-        Assert.That(JToken.DeepEquals(gateway.Posts[0]["files"], new JArray(Lora.ToJson())), Is.True);
+        Assert.That(JToken.DeepEquals(gateway.Posts[0]["files"], new JArray(Model.ToJson(), Lora.ToJson())), Is.True);
+        Assert.That(preparation.Status()["missing"].Values<string>(), Is.EqualTo(new[] { Lora.Sha256 }));
         Assert.That((string)gateway.Posts[0]["id"], Is.EqualTo(Id));
         Assert.That(gateway.Cancellations, Is.Zero);
         Assert.That(refreshed, Is.EqualTo(1));
@@ -275,7 +285,9 @@ public class ModelPreparationTests
         Gateway gateway = new(state);
         using HttpClient client = new(gateway);
         ModelPreparation preparation = new(Id, [Model]);
-        Assert.ThrowsAsync<SwarmReadableErrorException>(() => WorkerPreparation.RunAsync(client, Slot(), preparation, [Model], _ => Task.FromResult(false), default, 1));
+        Assert.ThrowsAsync<SwarmReadableErrorException>(() => WorkerPreparation.RunAsync(client, Slot(), preparation, [Model], [], _ => Task.FromResult(false), default, 1));
+        Assert.That(preparation.Status()["missing"].Values<string>(), Is.Empty);
+        Assert.That(JToken.DeepEquals(gateway.Posts[0]["files"], new JArray(Model.ToJson())), Is.True);
         Assert.That(gateway.Cancellations, Is.EqualTo(1));
         Assert.That((string)preparation.Status()["state"], Is.EqualTo("failed"));
     }
@@ -287,7 +299,7 @@ public class ModelPreparationTests
         ModelPreparation.Register(session, Id, [Model]);
         Gateway gateway = new("pending");
         using HttpClient client = new(gateway);
-        Task running = WorkerPreparation.RunAsync(client, Slot(), ModelPreparation.Current(session), [Model], _ => Task.FromResult(true), default, 60000);
+        Task running = WorkerPreparation.RunAsync(client, Slot(), ModelPreparation.Current(session), [Model], [Model], _ => Task.FromResult(true), default, 60000);
         await gateway.Pending.Task.WaitAsync(TimeSpan.FromSeconds(2));
         ModelPreparation.End(session, Id);
         Assert.CatchAsync<OperationCanceledException>(async () => await running.WaitAsync(TimeSpan.FromSeconds(2)));

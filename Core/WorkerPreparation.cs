@@ -18,7 +18,7 @@ internal static class WorkerPreparation
         && Uri.TryCreate(slot.ConnectUrl, UriKind.Absolute, out Uri uri) && uri.Scheme == Uri.UriSchemeHttps
         && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
 
-    internal static async Task RunAsync(HttpClient client, WorkerSlot slot, ModelPreparation preparation, PreparationFile[] missing,
+    internal static async Task RunAsync(HttpClient client, WorkerSlot slot, ModelPreparation preparation, PreparationFile[] files, PreparationFile[] missing,
         Func<CancellationToken, Task<bool>> refreshAndMatch, CancellationToken cancel, int pollMs = 1000)
     {
         if (!Supported(slot))
@@ -26,7 +26,7 @@ internal static class WorkerPreparation
             throw new SwarmReadableErrorException("The worker cannot prepare models for this lease.");
         }
         string gateway = $"{slot.ConnectUrl.TrimEnd('/')}/worker";
-        string body = new JObject { ["id"] = preparation.Id, ["files"] = new JArray(missing.Select(file => file.ToJson())) }.ToString(Newtonsoft.Json.Formatting.None);
+        string body = new JObject { ["id"] = preparation.Id, ["files"] = new JArray(files.Select(file => file.ToJson())) }.ToString(Newtonsoft.Json.Formatting.None);
         HttpRequestMessage Request(bool stop = false)
         {
             // The batch ID can authorize a short-lived file transfer. Keep it out of URLs and access logs.

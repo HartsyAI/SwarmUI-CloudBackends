@@ -76,7 +76,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         string model = GetModelFromInput(input);
         return HasCheckpoint(discovered ?? Models, model)
-            || (!string.IsNullOrWhiteSpace(model) && ModelPreparation.For(this, input)?.Files.Any(f => f.Subtype == "Stable-Diffusion" && (f.Name == model || f.Name == $"{model}.safetensors")) == true);
+            || (!string.IsNullOrWhiteSpace(model) && ModelPreparation.For(this, input)?.Files.Any(f => f.Matches("Stable-Diffusion", model)) == true);
     }
 
     // A failed image or exhausted endpoint should not keep accepting automatic leases in a loop.
@@ -342,7 +342,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         missing = [];
         return WorkerPreparation.Supported(slot) && data.Backend is OwnerBoundSwarmBackend worker
             && ModelPreparation.Covers(ModelPreparation.Required(input), worker.Models, preparation.Files, true, out missing)
-            && missing.Length > 0 && CanServe(worker.WithPreparedModels(missing), input);
+            && preparation.Selected(input).Length > 0 && CanServe(worker.WithPreparedModels(missing), input);
     }
 
     /// <inheritdoc/>
@@ -734,13 +734,15 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         try
         {
+            PreparationFile[] files = preparation.Selected(input);
             async Task<bool> RefreshAndMatch(CancellationToken token)
             {
                 SwarmSwarmBackend control = (SwarmSwarmBackend)selected.Child.AbstractBackend;
                 await control.ReviseRemoteDataList(true).WaitAsync(token);
+                preparation.Confirm(control, files);
                 return selected.RunningGrandchildren.Contains(claim.Data) && CanServe(claim.Data, input);
             }
-            await WorkerPreparation.RunAsync(WorkerPreparation.Client, selected, preparation, missing, RefreshAndMatch, cancel);
+            await WorkerPreparation.RunAsync(WorkerPreparation.Client, selected, preparation, files, missing, RefreshAndMatch, cancel);
             return claim;
         }
         catch

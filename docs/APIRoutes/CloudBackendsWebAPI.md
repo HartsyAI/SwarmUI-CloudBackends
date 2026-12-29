@@ -143,7 +143,7 @@ Success returns `{"accepted":true}`. Repeating an identical registration is safe
 
 - `registered` means no worker has requested files.
 - `requested` means a lease was reserved or a warm worker needs files. Start filling the cache while the worker boots.
-- `preparing` means a worker is waiting for or installing files. When present, `missing` lists the SHA-256 digests requested by workers in this batch. Check for newly reported digests on each poll.
+- `preparing` means a worker is verifying or installing files. When present, `missing` lists the SHA-256 digests requested by workers in this batch. An empty array means all registered names are present and the worker is checking their contents. Check for newly reported digests on each poll.
 - `ready` means the worker's refreshed listing matches and generation can proceed. A batch may need files on multiple workers.
 - `failed` means preparation failed. The generation stream reports the error.
 

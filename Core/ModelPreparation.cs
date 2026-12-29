@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
+using SwarmUI.Backends;
 using SwarmUI.Text2Image;
 
 namespace Hartsy.Extensions.CloudBackends.Core;
@@ -10,6 +11,8 @@ namespace Hartsy.Extensions.CloudBackends.Core;
 internal sealed record PreparationFile(string Type, string Name, string Sha256, long Size)
 {
     internal string Subtype => Type == "Diffusion-Models" ? "Stable-Diffusion" : Type;
+
+    internal bool Matches(string type, string name) => Subtype == type && (Name == name || Name == $"{name}.safetensors");
 
     internal JObject ToJson() => new() { ["type"] = Type, ["name"] = Name, ["sha256"] = Sha256, ["size"] = Size };
 
@@ -61,6 +64,8 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
     internal CancellationToken Cancel => lifetime.Token;
     readonly object sync = new();
     readonly HashSet<string> requested = [];
+    readonly ConditionalWeakTable<SwarmSwarmBackend, PreparationFile[]> verified = new();
+    bool haveListing;
     long boundRequest;
     int pending;
     string state = "registered";
@@ -117,12 +122,27 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
     internal static ModelPreparation For(CloudBackendBase backend, T2IParamInput input) =>
         Enabled(backend) && Inputs.TryGetValue(input, out ModelPreparation entry) && Allowed(input.SourceSession) ? entry : null;
 
+    internal PreparationFile[] Selected(T2IParamInput input)
+    {
+        (string Type, string Name)[] selected = [.. Required(input)];
+        return [.. Files.Where(f => selected.Any(m => f.Matches(m.Type, m.Name)))];
+    }
+
+    // Inventory is name-only. A successful gateway verification is scoped to this batch and this one worker lease.
+    internal void Confirm(SwarmSwarmBackend worker, PreparationFile[] files) => verified.AddOrUpdate(worker, files);
+
+    internal bool Verified(SwarmSwarmBackend worker, T2IParamInput input)
+    {
+        verified.TryGetValue(worker, out PreparationFile[] confirmed);
+        return Selected(input).All(file => confirmed?.Contains(file) == true);
+    }
+
     internal JObject Status()
     {
         lock (sync)
         {
             JObject result = new() { ["id"] = Id, ["state"] = state };
-            if (requested.Count > 0)
+            if (haveListing)
             {
                 result["missing"] = new JArray(requested);
             }
@@ -141,6 +161,7 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
             }
             if (missing is not null)
             {
+                haveListing = true;
                 requested.UnionWith(missing.Select(f => f.Sha256));
             }
             state = pending == 0 ? "requested" : "preparing";
@@ -216,7 +237,7 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
             {
                 continue;
             }
-            PreparationFile file = offered?.FirstOrDefault(f => f.Subtype == type && (f.Name == name || f.Name == $"{name}.safetensors"));
+            PreparationFile file = offered?.FirstOrDefault(f => f.Matches(type, name));
             if (file is not null)
             {
                 needed.Add(file);
