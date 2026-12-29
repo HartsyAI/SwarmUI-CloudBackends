@@ -123,6 +123,8 @@ Set `preparation_only` to `true` to omit the backend list and total when polling
 
 Disabled by default. The configured service account needs both `cloudbackends_status` and `use_runpod_serverless`. Register one batch on its own session before generating. The controller accepts at most 32 files totalling 64 GiB. Names use exact relative paths ending in `.safetensors`. The allowed types are `Stable-Diffusion`, `Diffusion-Models`, `LoRA` and `VAE`. Use lowercase hexadecimal for the 32-character batch ID and the SHA-256 digests.
 
+Generate a fresh random batch ID for every request. Keep it private, including in logs and URLs, since the worker may use it to authorize the transfer. Only the registering session receives this ID in status responses.
+
 ```json
 {
     "id": "0123456789abcdef0123456789abcdef",

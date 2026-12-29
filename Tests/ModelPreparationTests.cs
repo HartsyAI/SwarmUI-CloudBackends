@@ -156,6 +156,22 @@ public class ModelPreparationTests
         }
         Assert.That((bool)response["accepted"], Is.True);
         RunPodServerlessBackend root = new() { OwnerUserId = owner, SettingsRaw = new RunPodServerlessBackend.Settings(), Handler = new() };
+        BackendHandler prior = SwarmUI.Core.Program.Backends;
+        try
+        {
+            SwarmUI.Core.Program.Backends = root.Handler;
+            Session other = new() { User = user, ID = Guid.NewGuid().ToString("N") };
+            JObject status = await CloudBackendsWebAPI.CloudGetStatus(session, preparation_only: true);
+            Assert.That((string)status["model_preparation"]["id"], Is.EqualTo(Id));
+            Assert.That(status["backends"], Is.Null);
+            Assert.That((bool)status["session_worker_starting"], Is.False);
+            Assert.That((await CloudBackendsWebAPI.CloudGetStatus(other))["model_preparation"], Is.Null);
+            Assert.That((await CloudBackendsWebAPI.CloudGetStatus(other, preparation_only: true))["model_preparation"], Is.Null);
+        }
+        finally
+        {
+            SwarmUI.Core.Program.Backends = prior;
+        }
         root.BackendData = new() { Backend = root, ID = 1 };
         root.PublishInventory(new() { ["Stable-Diffusion"] = [], ["LoRA"] = [] });
         OwnerBoundSwarmBackend control = new() { BackendData = new() { ID = 2, Parent = root.BackendData } };
@@ -195,26 +211,43 @@ public class ModelPreparationTests
     {
         internal readonly List<JObject> Posts = [];
         internal readonly TaskCompletionSource Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal int Deletes;
+        internal int Cancellations;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.That(request.Headers.Authorization?.ToString(), Is.EqualTo("Bearer worker-lease"));
-            if (request.Method == HttpMethod.Delete)
+            Assert.That(request.Method, Is.EqualTo(HttpMethod.Post));
+            Assert.That(request.RequestUri.ToString(), Does.Not.Contain(Id));
+            JObject body = JObject.Parse(await request.Content.ReadAsStringAsync(cancellationToken));
+            if (request.RequestUri.AbsolutePath == "/worker/cancel-model-preparation")
             {
-                Assert.That(request.RequestUri.AbsolutePath, Is.EqualTo($"/worker/prepare-models/{Id}"));
-                Deletes++;
+                Assert.That(JToken.DeepEquals(body, new JObject { ["id"] = Id }), Is.True);
+                Cancellations++;
                 return new(HttpStatusCode.OK);
             }
-            Assert.That(request.Method, Is.EqualTo(HttpMethod.Post));
             Assert.That(request.RequestUri.AbsolutePath, Is.EqualTo("/worker/prepare-models"));
-            Posts.Add(JObject.Parse(await request.Content.ReadAsStringAsync(cancellationToken)));
+            Posts.Add(body);
             Pending.TrySetResult();
             return new(HttpStatusCode.OK) { Content = new StringContent(new JObject { ["state"] = states[Posts.Count - 1] }.ToString()) };
         }
     }
 
     static WorkerSlot Slot() => new() { ConnectUrl = "https://worker.invalid/", Worker = new() { Token = "worker-lease" } };
+
+    [Test]
+    public void RequiresAnAuthenticatedEncryptedLeaseBeforeSendingTheBatchId()
+    {
+        WorkerSlot slot = Slot();
+        Assert.That(WorkerPreparation.Supported(slot), Is.True);
+        slot.ConnectUrl = "http://worker.invalid";
+        Assert.That(WorkerPreparation.Supported(slot), Is.False);
+        slot = Slot();
+        slot.Worker.Token = null;
+        Assert.That(WorkerPreparation.Supported(slot), Is.False);
+        slot = Slot();
+        slot.Removing = true;
+        Assert.That(WorkerPreparation.Supported(slot), Is.False);
+    }
 
     [Test]
     public async Task PollsOneWorkerWithTheSameFilesUntilTheActualListingMatches()
@@ -229,7 +262,7 @@ public class ModelPreparationTests
         Assert.That(JToken.DeepEquals(gateway.Posts[0], gateway.Posts[1]), Is.True);
         Assert.That(JToken.DeepEquals(gateway.Posts[0]["files"], new JArray(Lora.ToJson())), Is.True);
         Assert.That((string)gateway.Posts[0]["id"], Is.EqualTo(Id));
-        Assert.That(gateway.Deletes, Is.Zero);
+        Assert.That(gateway.Cancellations, Is.Zero);
         Assert.That(refreshed, Is.EqualTo(1));
         Assert.That(slot.HasTemporaryModels, Is.True);
         Assert.That((string)preparation.Status()["state"], Is.EqualTo("ready"));
@@ -243,12 +276,12 @@ public class ModelPreparationTests
         using HttpClient client = new(gateway);
         ModelPreparation preparation = new(Id, [Model]);
         Assert.ThrowsAsync<SwarmReadableErrorException>(() => WorkerPreparation.RunAsync(client, Slot(), preparation, [Model], _ => Task.FromResult(false), default, 1));
-        Assert.That(gateway.Deletes, Is.EqualTo(1));
+        Assert.That(gateway.Cancellations, Is.EqualTo(1));
         Assert.That((string)preparation.Status()["state"], Is.EqualTo("failed"));
     }
 
     [Test]
-    public async Task EndingTheBatchCancelsTheActiveWaitAndDeletesOnTheSameLease()
+    public async Task EndingTheBatchCancelsTheActiveWaitOnTheSameLease()
     {
         string session = Guid.NewGuid().ToString("N");
         ModelPreparation.Register(session, Id, [Model]);
@@ -258,7 +291,7 @@ public class ModelPreparationTests
         await gateway.Pending.Task.WaitAsync(TimeSpan.FromSeconds(2));
         ModelPreparation.End(session, Id);
         Assert.CatchAsync<OperationCanceledException>(async () => await running.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.That(gateway.Deletes, Is.EqualTo(1));
+        Assert.That(gateway.Cancellations, Is.EqualTo(1));
         Assert.That(gateway.Posts, Has.Count.EqualTo(1));
     }
 }

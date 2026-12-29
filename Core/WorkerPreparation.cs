@@ -8,23 +8,32 @@ namespace Hartsy.Extensions.CloudBackends.Core;
 /// <summary>Polls the authenticated worker gateway while the caller holds a normal generation claim.</summary>
 internal static class WorkerPreparation
 {
+    // A redirect must never forward the batch ID to another origin.
+    internal static readonly HttpClient Client = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10), AllowAutoRedirect = false, UseCookies = false
+    });
+
+    internal static bool Supported(WorkerSlot slot) => !slot.Removing && !string.IsNullOrWhiteSpace(slot.Worker.Token)
+        && Uri.TryCreate(slot.ConnectUrl, UriKind.Absolute, out Uri uri) && uri.Scheme == Uri.UriSchemeHttps
+        && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
+
     internal static async Task RunAsync(HttpClient client, WorkerSlot slot, ModelPreparation preparation, PreparationFile[] missing,
         Func<CancellationToken, Task<bool>> refreshAndMatch, CancellationToken cancel, int pollMs = 1000)
     {
-        if (string.IsNullOrWhiteSpace(slot.Worker.Token) || slot.Removing)
+        if (!Supported(slot))
         {
             throw new SwarmReadableErrorException("The worker cannot prepare models for this lease.");
         }
-        string url = $"{slot.ConnectUrl.TrimEnd('/')}/worker/prepare-models";
+        string gateway = $"{slot.ConnectUrl.TrimEnd('/')}/worker";
         string body = new JObject { ["id"] = preparation.Id, ["files"] = new JArray(missing.Select(file => file.ToJson())) }.ToString(Newtonsoft.Json.Formatting.None);
         HttpRequestMessage Request(bool stop = false)
         {
-            HttpRequestMessage request = stop ? new(HttpMethod.Delete, $"{url}/{preparation.Id}") : new(HttpMethod.Post, url);
+            // The batch ID can authorize a short-lived file transfer. Keep it out of URLs and access logs.
+            HttpRequestMessage request = new(HttpMethod.Post, stop ? $"{gateway}/cancel-model-preparation" : $"{gateway}/prepare-models");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", slot.Worker.Token);
-            if (!stop)
-            {
-                request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-            }
+            string payload = stop ? new JObject { ["id"] = preparation.Id }.ToString(Newtonsoft.Json.Formatting.None) : body;
+            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
             return request;
         }
 

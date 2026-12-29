@@ -340,7 +340,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     static bool CanPrepare(WorkerSlot slot, BackendHandler.T2IBackendData data, T2IParamInput input, ModelPreparation preparation, out PreparationFile[] missing)
     {
         missing = [];
-        return !slot.Removing && !string.IsNullOrWhiteSpace(slot.Worker.Token) && data.Backend is OwnerBoundSwarmBackend worker
+        return WorkerPreparation.Supported(slot) && data.Backend is OwnerBoundSwarmBackend worker
             && ModelPreparation.Covers(ModelPreparation.Required(input), worker.Models, preparation.Files, true, out missing)
             && missing.Length > 0 && CanServe(worker.WithPreparedModels(missing), input);
     }
@@ -740,7 +740,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 await control.ReviseRemoteDataList(true).WaitAsync(token);
                 return selected.RunningGrandchildren.Contains(claim.Data) && CanServe(claim.Data, input);
             }
-            await WorkerPreparation.RunAsync(HttpClient, selected, preparation, missing, RefreshAndMatch, cancel);
+            await WorkerPreparation.RunAsync(WorkerPreparation.Client, selected, preparation, missing, RefreshAndMatch, cancel);
             return claim;
         }
         catch
