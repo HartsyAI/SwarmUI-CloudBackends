@@ -8,6 +8,12 @@ namespace Hartsy.Extensions.CloudBackends.Core;
 /// <summary>Polls the authenticated worker gateway while the caller holds a normal generation claim.</summary>
 internal static class WorkerPreparation
 {
+    static readonly TimeSpan PreparationTimeout = ReadPreparationTimeout(Environment.GetEnvironmentVariable("SWARMUI_PREPARE_TIMEOUT"));
+
+    // The worker reads this setting independently. The session and caller can still cancel earlier.
+    internal static TimeSpan ReadPreparationTimeout(string raw) => int.TryParse(raw, out int seconds) && seconds is >= 15 and <= 1200
+        ? TimeSpan.FromSeconds(seconds) : TimeSpan.FromMinutes(10);
+
     // A redirect must never forward the batch ID to another origin.
     internal static readonly HttpClient Client = new(new SocketsHttpHandler
     {
@@ -38,7 +44,7 @@ internal static class WorkerPreparation
         }
 
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel, preparation.Cancel);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        timeout.CancelAfter(PreparationTimeout);
         slot.HasTemporaryModels = true;
         preparation.Request(missing);
         preparation.Begin();
