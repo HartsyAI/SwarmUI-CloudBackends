@@ -19,6 +19,8 @@ public static class CloudBackendsWebAPI
     {
         API.RegisterAPICall(CloudRefreshModels, true, CloudBackends.PermCloudStatus);
         API.RegisterAPICall(CloudGetStatus, false, CloudBackends.PermCloudStatus);
+        API.RegisterAPICall(CloudPrepareModels, true, CloudBackends.PermCloudStatus);
+        API.RegisterAPICall(CloudEndModelPreparation, true, CloudBackends.PermCloudStatus);
         API.RegisterAPICall(CloudStartPod, true, CloudBackends.PermUseRunPodPods);
         API.RegisterAPICall(CloudStartPodWS, true, CloudBackends.PermUseRunPodPods);
         API.RegisterAPICall(CloudStopPod, true, CloudBackends.PermUseRunPodPods);
@@ -287,17 +289,59 @@ public static class CloudBackendsWebAPI
                 }
             ],
             "total": 1,
-            "session_worker_starting": false // this session has a generation awaiting its own new worker
+            "session_worker_starting": false, // this session has a generation awaiting its own new worker
+            "model_preparation_supported": true,
+            "model_preparation": {"id":"0123456789abcdef0123456789abcdef", "state":"requested"}
         """)]
-    public static Task<JObject> CloudGetStatus(Session session)
+    public static Task<JObject> CloudGetStatus(Session session, [API.APIParameter("Only this session's model preparation, without listing the user's backends.")] bool preparation_only = false)
     {
-        ICloudBackend[] visible = Program.Backends.RunningBackendsOfType<AbstractT2IBackend>()
-            .OfType<ICloudBackend>()
-            .Where(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session))
-            .ToArray();
-        JArray statuses = new(visible.Select(b => b.GetStatusNet()));
-        bool starting = visible.OfType<CloudBackendBase>().Any(b => b.Starts.ForSession(session.ID));
-        return Task.FromResult(new JObject { ["backends"] = statuses, ["total"] = statuses.Count, ["session_worker_starting"] = starting });
+        bool supported = ModelPreparation.Allowed(session);
+        JObject result = new() { ["model_preparation_supported"] = supported };
+        result["session_worker_starting"] = Program.Backends.RunningBackendsOfType<CloudBackendBase>()
+            .Any(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session) && b.Starts.ForSession(session.ID));
+        if (!preparation_only)
+        {
+            ICloudBackend[] visible = Program.Backends.RunningBackendsOfType<AbstractT2IBackend>()
+                .OfType<ICloudBackend>()
+                .Where(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session))
+                .ToArray();
+            result["backends"] = new JArray(visible.Select(b => b.GetStatusNet()));
+            result["total"] = visible.Length;
+        }
+        if (supported && ModelPreparation.Current(session.ID) is ModelPreparation preparation)
+        {
+            result["model_preparation"] = preparation.Status();
+        }
+        return Task.FromResult(result);
+    }
+
+    [API.APIDescription("Registers model files for one generation batch on this service session. Never starts a worker.", "\"accepted\": true")]
+    public static Task<JObject> CloudPrepareModels(Session session, [API.APIParameter("A 32-character lowercase hexadecimal batch ID.")] string id,
+        [API.APIParameter("A files array with type, name, sha256 and size for each file.")] JObject input)
+    {
+        if (!ModelPreparation.Allowed(session))
+        {
+            return Task.FromResult(Error("Model preparation is not enabled for this user.", "preparation_disabled"));
+        }
+        PreparationFile[] files = PreparationFile.Parse(input["files"] as JArray);
+        if (!PreparationFile.Hex(id, 32) || files is null)
+        {
+            return Task.FromResult(Error("Invalid model preparation request.", "invalid_preparation"));
+        }
+        return Task.FromResult(ModelPreparation.Register(session.ID, id, files, Interlocked.Read(ref session.User.RequestIdCounter))
+            ? new JObject { ["accepted"] = true }
+            : Error("End this session's existing model preparation first.", "preparation_conflict"));
+    }
+
+    [API.APIDescription("Ends the matching model preparation and cancels pending work on this session.", "\"accepted\": true")]
+    public static Task<JObject> CloudEndModelPreparation(Session session, [API.APIParameter("The registered batch ID.")] string id)
+    {
+        if (!ModelPreparation.Allowed(session))
+        {
+            return Task.FromResult(Error("Model preparation is not enabled for this user.", "preparation_disabled"));
+        }
+        ModelPreparation.End(session.ID, id);
+        return Task.FromResult(new JObject { ["accepted"] = true });
     }
 
     [API.APIDescription("Starts (or creates) the user's RunPod pod and attaches its Swarm backend. Returns once the pod's SwarmUI answers, which can take minutes.",

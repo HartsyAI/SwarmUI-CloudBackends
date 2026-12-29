@@ -6,6 +6,12 @@ By Hartsy. MIT licensed.
 
 Set `SWARM_CLOUD_REQUIRE_INVENTORY=1` to restrict automatic serverless routing to discovered checkpoints. Run Discover models before routing. After restart, strict mode trusts a saved listing only for the same reported worker image and endpoint version. Rediscover after changing a mount or its contents, changing the image behind a tag, or when the provider cannot report the revision.
 
+### Optional worker model preparation
+
+On a private controller with a dedicated service account, set `SWARM_CLOUD_MODEL_PREPARATION_USER` to that account's exact Swarm user ID to enable [per-session model preparation](docs/APIRoutes/CloudBackendsWebAPI.md#http-route-apicloudpreparemodels). Leave it unset on shared anonymous installations. This requires a compatible RunPod Serverless worker and a service that can populate its cache. The controller must already recognize the model names.
+
+Only a registered batch can use its specified files to qualify for a worker, including in strict inventory mode. The worker confirms the files before generation. They stay out of saved endpoint listings. Normal permissions and worker limits apply.
+
 ### Optional serverless limits
 
 Set `SWARM_CLOUD_MAX_WORKERS` for concurrent reservations and `SWARM_CLOUD_MAX_STARTS_PER_HOUR` or `SWARM_CLOUD_MAX_STARTS_PER_DAY` for rolling start limits. Each Swarm process shares its limits across providers, cards, owners and discovery. An unset limit is unlimited. Zero or malformed values disable new reservations. Existing workers remain available.

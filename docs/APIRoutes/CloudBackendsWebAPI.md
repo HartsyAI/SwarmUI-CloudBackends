@@ -9,6 +9,8 @@ API routes for managing cloud GPU backends (RunPod, Vast.ai) added by the Cloud 
 - HTTP Route [CloudClearModelCache](#http-route-apicloudclearmodelcache)
 - HTTP Route [CloudGetPodStatus](#http-route-apicloudgetpodstatus)
 - HTTP Route [CloudGetStatus](#http-route-apicloudgetstatus)
+- HTTP Route [CloudPrepareModels](#http-route-apicloudpreparemodels)
+- HTTP Route [CloudEndModelPreparation](#http-route-apicloudendmodelpreparation)
 - HTTP Route [CloudListEndpoints](#http-route-apicloudlistendpoints)
 - HTTP Route [CloudListOrphans](#http-route-apicloudlistorphans)
 - HTTP Route [CloudListProviders](#http-route-apicloudlistproviders)
@@ -94,7 +96,7 @@ Gets status for every running cloud backend the user may access, across all prov
 
 #### Parameters
 
-**None.**
+Set `preparation_only` to `true` to omit the backend list and total when polling a session.
 
 #### Return Format
 
@@ -111,8 +113,43 @@ Gets status for every running cloud backend the user may access, across all prov
             // instance: "instance_id", "instance_url", "child_backend_id"
         }
     ],
-    "total": 1
+    "total": 1,
+    "session_worker_starting": true,
+    "model_preparation_supported": true,
+    "model_preparation": {"id": "0123456789abcdef0123456789abcdef", "state": "requested"}
 ```
+
+## HTTP Route /API/CloudPrepareModels
+
+Disabled by default. The configured service account needs both `cloudbackends_status` and `use_runpod_serverless`. Register one batch on its own session before generating. The controller accepts at most 32 files totalling 64 GiB. Names use exact relative paths ending in `.safetensors`. The allowed types are `Stable-Diffusion`, `Diffusion-Models`, `LoRA` and `VAE`. Use lowercase hexadecimal for the 32-character batch ID and the SHA-256 digests.
+
+Generate a fresh random batch ID for every request. Keep it private, including in logs and URLs, since the worker may use it to authorize the transfer. Only the registering session receives this ID in status responses.
+
+```json
+{
+    "id": "0123456789abcdef0123456789abcdef",
+    "files": [
+        {
+            "type": "LoRA",
+            "name": "portraits/ink.safetensors",
+            "size": 12345678,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+    ]
+}
+```
+
+Success returns `{"accepted":true}`. Repeating an identical registration is safe. Registration alone starts no worker. Poll `CloudGetStatus` on the same session and match the returned ID. A registration remains in memory for up to 20 minutes or until explicitly ended.
+
+- `registered` means no worker has requested files.
+- `requested` means a lease was reserved or a warm worker needs files. Start filling the cache while the worker boots.
+- `preparing` means a worker is verifying or installing files. When present, `missing` lists the SHA-256 digests requested by workers in this batch. An empty array means all registered names are present and the worker is checking their contents. Check for newly reported digests on each poll.
+- `ready` means the worker's refreshed listing matches and generation can proceed. A batch may need files on multiple workers.
+- `failed` means preparation failed. The generation stream reports the error.
+
+## HTTP Route /API/CloudEndModelPreparation
+
+Send the matching `id` on the same service session after generation, on cancellation, or if filling the cache fails. This cancels outstanding preparations and clears the registration. A repeated or stale end request leaves a different batch untouched. Success returns `{"accepted":true}`.
 
 ## HTTP Route /API/CloudListEndpoints
 
