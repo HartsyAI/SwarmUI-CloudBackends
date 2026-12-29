@@ -152,7 +152,10 @@ public class ModelPreparationTests
     public async Task RegisteredBatchCanUseAFullEndpointWithoutOfferingMissingFilesToOtherSessions()
     {
         const string owner = "model-preparation-test";
-        T2IParamTypes.RegisterDefaults();
+        if (T2IParamTypes.Model is null)
+        {
+            T2IParamTypes.RegisterDefaults();
+        }
         // Avoid opening Swarm's on-disk session database in this unit test.
         User user = (User)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(User));
         user.Data = new() { ID = owner };

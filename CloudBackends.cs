@@ -59,6 +59,7 @@ public class CloudBackends : Extension
             "Enter your Vast.ai API key. Create one in <a href='https://cloud.vast.ai/manage-keys/' target='_blank'>Vast.ai Keys, API Keys</a>. Used for both Serverless and Instance backends.");
         RegisterModelProvider<RunPodServerlessBackend>("runpod_serverless");
         RegisterModelProvider<VastAIBackend>("vastai_serverless");
+        NativeDownloads.Register();
         RegisterPerUserProvisioning();
         CloudBackendsWebAPI.Register();
     }
@@ -96,6 +97,7 @@ public class CloudBackends : Extension
             {
                 return;
             }
+            NativeDownloads.Bind(p.UserInput, parents, ModelProvider.Configured);
             string targetType = p.UserInput.Get(T2IParamTypes.BackendType, "Any") ?? "Any";
             foreach (CloudBackendsBackend.ProviderDef def in CloudBackendsBackend.Providers.Where(d => !d.IsInstance))
             {

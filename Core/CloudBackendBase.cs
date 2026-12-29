@@ -221,6 +221,12 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             input.RefusalReasons.Add($"{CloudProviderName ?? "Cloud"} backend #{BackendData?.ID} belongs to another user. Your own is created automatically once your API key is set in User Settings.");
             return false;
         }
+        if (ModelPreparation.Enabled(this) && NativeDownloads.Unresolved(input)
+            && !ModelPreparation.Covers(ModelPreparation.Required(input), discovered, null, true, out _))
+        {
+            input.RefusalReasons.Add("The model provider could not verify this exact selection. Choose a version available from the provider or on the endpoint.");
+            return false;
+        }
         if (!InventoryAllows(input))
         {
             input.RefusalReasons.Add("Cloud checkpoint availability is unverified. Discover models on this endpoint first.");
@@ -609,6 +615,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         bool automatic = canRedirect && IsAnyBackendType(input) && !input.TryGet(T2IParamTypes.ExactBackendID, out string _);
         Rematch rematch = Rematches.GetValue(input, _ => new Rematch());
         bool LocalAvailable() => LocalBackendCanServe(input);
+        bool providerStarted = false;
         try
         {
             while (DateTime.UtcNow < deadline)
@@ -617,6 +624,12 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 if (rematch.TryTake(automatic, LocalAvailable))
                 {
                     throw new AbstractBackend.PleaseRedirectException();
+                }
+                // Only a selected serverless backend may authorize transfers. Get acknowledgement before renting.
+                if (!providerStarted && preparation?.Provider is ModelProvider provider)
+                {
+                    providerStarted = true;
+                    await provider.StartAsync(preparation.Id, preparation.Selected(input), withdraw.Token);
                 }
                 T2IBackendAccess access = await TryClaimAsync(input, preparation, withdraw.Token);
                 if (access is not null)
@@ -681,6 +694,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             {
                 withdraw.Cancel();
                 _ = acquiring.ContinueWith(t => Logs.Debug($"[{CloudProviderName}] Spare lease ended: {t.Exception?.InnerException?.Message ?? "kept as a worker"}"), TaskScheduler.Default);
+            }
+            if (providerStarted)
+            {
+                await preparation.Provider.ReleaseAsync(preparation.Id);
             }
         }
     }
@@ -1468,6 +1485,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             CheckPermission(user_input.SourceSession);
         }
         using T2IBackendAccess access = await ClaimGeneratorAsync(user_input);
+        NativeDownloads.RestoreRoute(user_input);
         return await access.Backend.Generate(user_input);
     }
 
@@ -1479,6 +1497,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             CheckPermission(user_input.SourceSession);
         }
         using T2IBackendAccess access = await ClaimGeneratorAsync(user_input, canRedirect: true);
+        NativeDownloads.RestoreRoute(user_input);
         await access.Backend.GenerateLive(user_input, batchId, takeOutput);
     }
 

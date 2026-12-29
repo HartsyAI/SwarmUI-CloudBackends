@@ -51,7 +51,7 @@ internal sealed record PreparationFile(string Type, string Name, string Sha256, 
 }
 
 /// <summary>A service can register one batch per session. Bind the input once, so an old request never inherits a newer registration.</summary>
-internal sealed class ModelPreparation(string id, PreparationFile[] files, long afterRequest = 0)
+internal sealed class ModelPreparation(string id, PreparationFile[] files, long afterRequest = 0, ModelProvider provider = null)
 {
     static readonly string ServiceUser = Environment.GetEnvironmentVariable("SWARM_CLOUD_MODEL_PREPARATION_USER")?.Trim();
     static readonly ConcurrentDictionary<string, ModelPreparation> Sessions = new();
@@ -59,6 +59,7 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
 
     internal readonly string Id = id;
     internal readonly PreparationFile[] Files = files;
+    internal readonly ModelProvider Provider = provider;
     readonly CancellationTokenSource lifetime = new();
     internal CancellationToken Cancel => lifetime.Token;
     readonly object sync = new();
@@ -120,6 +121,17 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
 
     internal static ModelPreparation For(CloudBackendBase backend, T2IParamInput input) =>
         Enabled(backend) && Inputs.TryGetValue(input, out ModelPreparation entry) && Allowed(input.SourceSession) ? entry : null;
+
+    // Native Generate can expand different LoRAs for each image. Never publish these plans on the session.
+    internal static bool HasPlan(T2IParamInput input) => Inputs.TryGetValue(input, out _);
+
+    internal static void BindNative(T2IParamInput input, PreparationFile[] files, ModelProvider provider)
+    {
+        if (Allowed(input.SourceSession) && provider is not null && files.Length > 0)
+        {
+            Inputs.GetValue(input, _ => new ModelPreparation(Guid.NewGuid().ToString("N"), files, provider: provider));
+        }
+    }
 
     internal PreparationFile[] Selected(T2IParamInput input)
     {
