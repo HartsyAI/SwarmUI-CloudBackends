@@ -76,6 +76,17 @@ public class ModelPreparationTests
     }
 
     [Test]
+    public void OnlyTheNextGenerationCanClaimARegistrationEvenIfCleanupIsLost()
+    {
+        ModelPreparation preparation = new(Id, [Model], afterRequest: 41);
+        Assert.That(preparation.Accepts(40), Is.False);
+        Assert.That(preparation.Accepts(41), Is.False);
+        Assert.That(preparation.Accepts(44), Is.True);
+        Assert.That(preparation.Accepts(44), Is.True);
+        Assert.That(preparation.Accepts(45), Is.False);
+    }
+
+    [Test]
     public void ColdReservationSurvivesPollingAndThenIdentifiesWhatEachWorkerNeeds()
     {
         ModelPreparation preparation = new(Id, [Model, Lora]);
@@ -163,6 +174,12 @@ public class ModelPreparationTests
         input.Set(T2IParamTypes.Model, new T2IModel(null, "", "", "family/base"));
         input.Set(T2IParamTypes.Loras, new List<string> { "portraits/ink" });
         ModelPreparation.Bind(input);
+        T2IParamInput sibling = input.Clone();
+        ModelPreparation.Bind(sibling);
+        T2IParamInput next = new(session);
+        ModelPreparation.Bind(next);
+        Assert.That(ModelPreparation.For(root, sibling), Is.SameAs(ModelPreparation.Current(session.ID)));
+        Assert.That(ModelPreparation.For(root, next), Is.Null);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.True);
         Assert.That(T2IEngine.BackendMatcherFor(input.Clone())(root.BackendData), Is.False);

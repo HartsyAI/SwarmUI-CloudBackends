@@ -49,7 +49,7 @@ internal sealed record PreparationFile(string Type, string Name, string Sha256, 
 }
 
 /// <summary>A service can register one batch per session. Bind the input once, so an old request never inherits a newer registration.</summary>
-internal sealed class ModelPreparation(string id, PreparationFile[] files)
+internal sealed class ModelPreparation(string id, PreparationFile[] files, long afterRequest = 0)
 {
     static readonly string ServiceUser = Environment.GetEnvironmentVariable("SWARM_CLOUD_MODEL_PREPARATION_USER")?.Trim();
     static readonly ConcurrentDictionary<string, ModelPreparation> Sessions = new();
@@ -61,6 +61,7 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files)
     internal CancellationToken Cancel => lifetime.Token;
     readonly object sync = new();
     readonly HashSet<string> requested = [];
+    long boundRequest;
     int pending;
     string state = "registered";
 
@@ -71,9 +72,9 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files)
 
     internal static ModelPreparation Current(string session) => session is null ? null : Sessions.GetValueOrDefault(session);
 
-    internal static bool Register(string session, string id, PreparationFile[] files)
+    internal static bool Register(string session, string id, PreparationFile[] files, long afterRequest = 0)
     {
-        ModelPreparation entry = new(id, files);
+        ModelPreparation entry = new(id, files, afterRequest);
         if (!Sessions.TryAdd(session, entry))
         {
             ModelPreparation existing = Current(session);
@@ -93,9 +94,21 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files)
         }
     }
 
+    // Swarm assigns the ID before it clones the input for each image. Older queued batches and
+    // a second generation after a lost cleanup request must never borrow this authorization.
+    internal bool Accepts(long request)
+    {
+        if (request <= afterRequest || Cancel.IsCancellationRequested)
+        {
+            return false;
+        }
+        long previous = Interlocked.CompareExchange(ref boundRequest, request, 0);
+        return previous == 0 || previous == request;
+    }
+
     internal static void Bind(T2IParamInput input)
     {
-        if (Allowed(input.SourceSession) && Current(input.SourceSession.ID) is ModelPreparation entry)
+        if (Allowed(input.SourceSession) && Current(input.SourceSession.ID) is ModelPreparation entry && entry.Accepts(input.UserRequestId))
         {
             Inputs.GetValue(input, _ => entry);
         }

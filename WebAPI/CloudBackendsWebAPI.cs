@@ -328,7 +328,7 @@ public static class CloudBackendsWebAPI
         {
             return Task.FromResult(Error("Invalid model preparation request.", "invalid_preparation"));
         }
-        return Task.FromResult(ModelPreparation.Register(session.ID, id, files)
+        return Task.FromResult(ModelPreparation.Register(session.ID, id, files, Interlocked.Read(ref session.User.RequestIdCounter))
             ? new JObject { ["accepted"] = true }
             : Error("End this session's existing model preparation first.", "preparation_conflict"));
     }
