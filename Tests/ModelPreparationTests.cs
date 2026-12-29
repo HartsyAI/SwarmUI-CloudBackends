@@ -220,6 +220,7 @@ public class ModelPreparationTests
     {
         internal readonly List<JObject> Posts = [];
         internal readonly TaskCompletionSource Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal JArray ReportedMissing;
         internal int Cancellations;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -237,7 +238,12 @@ public class ModelPreparationTests
             Assert.That(request.RequestUri.AbsolutePath, Is.EqualTo("/worker/prepare-models"));
             Posts.Add(body);
             Pending.TrySetResult();
-            return new(HttpStatusCode.OK) { Content = new StringContent(new JObject { ["state"] = states[Posts.Count - 1] }.ToString()) };
+            JObject response = new() { ["state"] = states[Posts.Count - 1] };
+            if (ReportedMissing is not null)
+            {
+                response["missing"] = ReportedMissing;
+            }
+            return new(HttpStatusCode.OK) { Content = new StringContent(response.ToString()) };
         }
     }
 
@@ -290,6 +296,17 @@ public class ModelPreparationTests
         Assert.That(JToken.DeepEquals(gateway.Posts[0]["files"], new JArray(Model.ToJson())), Is.True);
         Assert.That(gateway.Cancellations, Is.EqualTo(1));
         Assert.That((string)preparation.Status()["state"], Is.EqualTo("failed"));
+    }
+
+    [Test]
+    public async Task AStalePositiveListingCanOnlyAddMissingDigestsFromTheSelectedFiles()
+    {
+        PreparationFile unused = new("VAE", "unused.safetensors", new string('d', 64), 100);
+        Gateway gateway = new("pending", "ready") { ReportedMissing = new JArray(Model.Sha256, unused.Sha256, new string('f', 64)) };
+        using HttpClient client = new(gateway);
+        ModelPreparation preparation = new(Id, [Model, Lora, unused]);
+        await WorkerPreparation.RunAsync(client, Slot(), preparation, [Model, Lora], [Lora], _ => Task.FromResult(true), default, 1);
+        Assert.That(preparation.Status()["missing"].Values<string>(), Is.EquivalentTo(new[] { Lora.Sha256, Model.Sha256 }));
     }
 
     [Test]

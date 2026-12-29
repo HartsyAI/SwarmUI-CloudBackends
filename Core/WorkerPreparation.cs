@@ -65,6 +65,12 @@ internal static class WorkerPreparation
                 {
                     break;
                 }
+                // A file can disappear after Swarm indexed it. Only accept misses from this request's approved descriptor set.
+                if (result["missing"] is JArray observed && observed.Count > 0)
+                {
+                    HashSet<string> digests = [.. observed.Where(value => value.Type == JTokenType.String).Values<string>()];
+                    preparation.Request([.. files.Where(file => digests.Contains(file.Sha256))]);
+                }
                 await Task.Delay(pollMs, timeout.Token);
             }
             throw new SwarmReadableErrorException("The worker could not prepare the requested models.");
