@@ -45,7 +45,9 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
     public override bool IsValidForThisBackend(T2IParamInput input)
     {
         ICloudBackend root = FindCloudRoot();
-        if (root is CloudBackendBase serverless && !serverless.InventoryAllows(input))
+        if (root is CloudBackendBase serverless && (!serverless.InventoryAllows(input)
+            || (ModelPreparation.For(serverless, input) is ModelPreparation plan
+                && (plan.Cancel.IsCancellationRequested || !ModelPreparation.Covers(ModelPreparation.Required(input), Models, null, true, out _)))))
         {
             return false;
         }
@@ -70,5 +72,18 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
             }
         }
         return base.IsValidForThisBackend(input);
+    }
+
+    /// <summary>A private view for the matcher only. Never advertise a missing file on a live mirror or send SelectModel before the file exists.</summary>
+    internal BackendHandler.T2IBackendData WithPreparedModels(PreparationFile[] files)
+    {
+        OwnerBoundSwarmBackend view = (OwnerBoundSwarmBackend)MemberwiseClone();
+        view.Models = Models is null ? new() : new(Models);
+        foreach (PreparationFile file in files)
+        {
+            view.Models[file.Subtype] = [.. view.Models.GetValueOrDefault(file.Subtype) ?? [], file.Name];
+        }
+        view.BackendData = new() { ID = BackendData.ID, Parent = BackendData.Parent, BackType = BackendData.BackType, Backend = view };
+        return view.BackendData;
     }
 }

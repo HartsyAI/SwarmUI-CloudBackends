@@ -85,6 +85,7 @@ public class CloudBackends : Extension
     {
         T2IEngine.PreGenerateEvent += (p) =>
         {
+            ModelPreparation.Bind(p.UserInput);
             User user = p.UserInput.SourceSession?.User;
             if (user is null)
             {

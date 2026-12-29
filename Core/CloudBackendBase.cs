@@ -43,6 +43,16 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Model metadata known for this endpoint, per subtype, or null before it has ever been learned.</summary>
     public ConcurrentDictionary<string, Dictionary<string, JObject>> RemoteModels = null;
 
+    ConcurrentDictionary<string, List<string>> discovered;
+
+    internal void PublishInventory(ConcurrentDictionary<string, List<string>> inventory)
+    {
+        discovered = inventory;
+        // The core matcher runs before IsValidForThisBackend. This service can satisfy three types on demand.
+        Models = inventory is null || !ModelPreparation.Enabled(this) ? inventory
+            : new(inventory.Where(pair => pair.Key is not ("Stable-Diffusion" or "LoRA" or "VAE")));
+    }
+
     /// <summary>Feature IDs the workers' own backends advertise.</summary>
     public ConcurrentDictionary<string, string> RemoteFeatureCombo = new();
 
@@ -60,7 +70,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     internal bool InventoryAllows(T2IParamInput input)
     {
-        return !RequireInventory || HasCheckpoint(Models, GetModelFromInput(input));
+        if (!RequireInventory)
+        {
+            return true;
+        }
+        string model = GetModelFromInput(input);
+        return HasCheckpoint(discovered ?? Models, model)
+            || (!string.IsNullOrWhiteSpace(model) && ModelPreparation.For(this, input)?.Files.Any(f => f.Subtype == "Stable-Diffusion" && (f.Name == model || f.Name == $"{model}.safetensors")) == true);
     }
 
     // A failed image or exhausted endpoint should not keep accepting automatic leases in a loop.
@@ -210,6 +226,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             input.RefusalReasons.Add("Cloud checkpoint availability is unverified. Discover models on this endpoint first.");
             return false;
         }
+        ModelPreparation preparation = ModelPreparation.For(this, input);
+        if (ModelPreparation.Enabled(this) && (preparation?.Cancel.IsCancellationRequested == true ||
+            !ModelPreparation.Covers(ModelPreparation.Required(input), discovered, preparation?.Files, false, out _)))
+        {
+            input.RefusalReasons.Add("A requested model is unavailable on this endpoint.");
+            return false;
+        }
         if (!IsAnyBackendType(input))
         {
             return true;
@@ -228,6 +251,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         if (slots.Any(s => s.RunningGrandchildren.Any(d => !d.CheckIsInUse && CanServe(d, input))))
         {
             return false;
+        }
+        if (preparation is not null && slots.Any(slot => slot.RunningGrandchildren.Any(d => CanPrepare(slot, d, input, preparation, out _))))
+        {
+            // At capacity the normal parent stands aside for warm children. Only the parent can prepare their missing files.
+            return true;
         }
         return !health.CoolingDown(Environment.TickCount64) && ShouldTakeRequest(slots.Length, pending, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
     }
@@ -307,6 +335,14 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             return false;
         }
         return data.Backend.IsValidForThisBackend(input);
+    }
+
+    static bool CanPrepare(WorkerSlot slot, BackendHandler.T2IBackendData data, T2IParamInput input, ModelPreparation preparation, out PreparationFile[] missing)
+    {
+        missing = [];
+        return !slot.Removing && !string.IsNullOrWhiteSpace(slot.Worker.Token) && data.Backend is OwnerBoundSwarmBackend worker
+            && ModelPreparation.Covers(ModelPreparation.Required(input), worker.Models, preparation.Files, true, out missing)
+            && missing.Length > 0 && CanServe(worker.WithPreparedModels(missing), input);
     }
 
     /// <inheritdoc/>
@@ -555,7 +591,8 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     {
         LeaseRequest request = MakeLeaseRequest();
         DateTime deadline = DateTime.UtcNow.AddSeconds(request.StartupTimeoutSec + 60);
-        using CancellationTokenSource withdraw = CancellationTokenSource.CreateLinkedTokenSource(input.InterruptToken, Program.GlobalProgramCancel);
+        ModelPreparation preparation = ModelPreparation.For(this, input);
+        using CancellationTokenSource withdraw = CancellationTokenSource.CreateLinkedTokenSource(input.InterruptToken, Program.GlobalProgramCancel, preparation?.Cancel ?? default);
         Task<WorkerSlot> acquiring = null;
         WorkerSlot attaching = null;
         DateTime? refusedSince = null;
@@ -571,12 +608,17 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 {
                     throw new AbstractBackend.PleaseRedirectException();
                 }
-                T2IBackendAccess access = await TryClaimAsync(input);
+                T2IBackendAccess access = await TryClaimAsync(input, preparation, withdraw.Token);
                 if (access is not null)
                 {
+                    if (withdraw.IsCancellationRequested)
+                    {
+                        access.Dispose();
+                        withdraw.Token.ThrowIfCancellationRequested();
+                    }
                     return access;
                 }
-                string refusal = RefusalReason(input);
+                string refusal = RefusalReason(input, preparation);
                 refusedSince = refusal is null ? null : refusedSince ?? DateTime.UtcNow;
                 if (refusedSince is DateTime since && (DateTime.UtcNow - since).TotalSeconds > 30)
                 {
@@ -590,6 +632,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 }
                 if (acquiring is null && attaching is null && refusal is null && TryReserveLease(out IDisposable capacity, automatic ? rematch : null))
                 {
+                    preparation?.Request();
                     acquiring = AcquireSlotAsync(withdraw.Token, capacity);
                     Starts.Track(acquiring, input.SourceSession?.ID);
                 }
@@ -614,6 +657,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             }
             throw new SwarmReadableErrorException($"{CloudProviderName ?? "Cloud"} had no worker able to take this request within {request.StartupTimeoutSec}s.");
         }
+        catch (OperationCanceledException) when (preparation?.Cancel.IsCancellationRequested == true)
+        {
+            throw new SwarmReadableErrorException("Model preparation was cancelled or expired.");
+        }
         finally
         {
             if (acquiring is not null)
@@ -630,10 +677,11 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
 
     /// <summary>Why the attached workers refuse a request, when at least one of their backends is running and idle and none will take
     /// it; null when some could, or when every backend is simply busy or starting (worth waiting for).</summary>
-    string RefusalReason(T2IParamInput input)
+    string RefusalReason(T2IParamInput input, ModelPreparation preparation)
     {
         BackendHandler.T2IBackendData[] idle = [.. Slots.SelectMany(s => s.RunningGrandchildren).Where(d => !d.CheckIsInUse)];
-        if (idle.Length == 0 || idle.Any(d => CanServe(d, input)))
+        if (idle.Length == 0 || idle.Any(d => CanServe(d, input))
+            || (preparation is not null && Slots.Any(s => s.RunningGrandchildren.Any(d => CanPrepare(s, d, input, preparation, out _)))))
         {
             return null;
         }
@@ -646,18 +694,59 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     }
 
     /// <summary>Only claim free worker slots. Waiting here keeps the request eligible for local reassignment.</summary>
-    async Task<T2IBackendAccess> TryClaimAsync(T2IParamInput input)
+    async Task<T2IBackendAccess> TryClaimAsync(T2IParamInput input, ModelPreparation preparation, CancellationToken cancel)
     {
-        await SlotLock.WaitAsync(Program.GlobalProgramCancel);
+        WorkerSlot selected = null;
+        PreparationFile[] missing = null;
+        T2IBackendAccess claim = null;
+        await SlotLock.WaitAsync(cancel);
         try
         {
             List<BackendHandler.T2IBackendData> candidates = [.. Slots.SelectMany(s => s.RunningGrandchildren).Where(d => CanServe(d, input))];
             BackendHandler.T2IBackendData pick = candidates.Where(d => !d.CheckIsInUse).OrderBy(d => d.Usages).FirstOrDefault();
-            return pick is null ? null : new T2IBackendAccess(pick);
+            if (pick is not null || preparation is null)
+            {
+                return pick is null ? null : new T2IBackendAccess(pick);
+            }
+            foreach (WorkerSlot slot in Slots)
+            {
+                // Another generation may still be reading files on this worker, even if a second GPU is free.
+                if (slot.InUse)
+                {
+                    continue;
+                }
+                pick = slot.RunningGrandchildren.FirstOrDefault(d => !d.CheckIsInUse && CanPrepare(slot, d, input, preparation, out missing));
+                if (pick is not null)
+                {
+                    selected = slot;
+                    claim = new T2IBackendAccess(pick);
+                    break;
+                }
+            }
         }
         finally
         {
             SlotLock.Release();
+        }
+        if (claim is null)
+        {
+            return null;
+        }
+        try
+        {
+            async Task<bool> RefreshAndMatch(CancellationToken token)
+            {
+                SwarmSwarmBackend control = (SwarmSwarmBackend)selected.Child.AbstractBackend;
+                await control.ReviseRemoteDataList(true).WaitAsync(token);
+                return selected.RunningGrandchildren.Contains(claim.Data) && CanServe(claim.Data, input);
+            }
+            await WorkerPreparation.RunAsync(HttpClient, selected, preparation, missing, RefreshAndMatch, cancel);
+            return claim;
+        }
+        catch
+        {
+            claim.Dispose();
+            throw;
         }
     }
 
@@ -1028,7 +1117,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>A copy of a slot's mirrored model lists, or null if it has none. Kept on this backend after the worker goes, so a sleeping endpoint still offers its models and core can refuse models it does not have.</summary>
     List<KeyValuePair<string, Dictionary<string, JObject>>> ModelListsOf(WorkerSlot slot)
     {
-        if (slot.Child?.AbstractBackend is not SwarmSwarmBackend swarm || swarm.RemoteModels is null || !swarm.RemoteModels.Any(kv => kv.Value.Count > 0))
+        if (slot.HasTemporaryModels || slot.Child?.AbstractBackend is not SwarmSwarmBackend swarm || swarm.RemoteModels is null || !swarm.RemoteModels.Any(kv => kv.Value.Count > 0))
         {
             return null;
         }
@@ -1041,13 +1130,14 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     void CommitModels(IEnumerable<KeyValuePair<string, Dictionary<string, JObject>>> listing)
     {
         RemoteModels ??= new();
-        Models ??= new();
+        ConcurrentDictionary<string, List<string>> inventory = discovered ?? new();
         foreach (KeyValuePair<string, Dictionary<string, JObject>> kv in listing)
         {
             Dictionary<string, JObject> models = kv.Value.ToDictionary(m => m.Key, m => WithModelDefaults(m.Value, m.Key));
             RemoteModels[kv.Key] = models;
-            Models[kv.Key] = [.. models.Keys];
+            inventory[kv.Key] = [.. models.Keys];
         }
+        PublishInventory(inventory);
         SaveModelCache();
         try
         {
@@ -1163,7 +1253,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         if (RequireInventory)
         {
             RemoteModels = null;
-            Models = null;
+            PublishInventory(null);
         }
         string raw = Owner?.GetGenericData("cloudbackends", ModelCacheKey);
         if (string.IsNullOrWhiteSpace(raw))
@@ -1179,7 +1269,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             }
             ConcurrentDictionary<string, Dictionary<string, JObject>> loaded = ParseModelCache(listing);
             RemoteModels = loaded;
-            Models = new(loaded.ToDictionary(kv => kv.Key, kv => kv.Value.Keys.ToList()));
+            PublishInventory(new(loaded.ToDictionary(kv => kv.Key, kv => kv.Value.Keys.ToList())));
             Logs.Debug($"[{GetType().Name}] Loaded {loaded.Values.Sum(v => v.Count)} remembered model(s) for endpoint '{BaseConfig.EndpointId}'.");
         }
         catch (Exception ex)
@@ -1195,7 +1285,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         Owner?.DeleteGenericData("cloudbackends", FeatureCacheKey);
         RemoteFeatureCombo = new();
         RemoteModels = null;
-        Models = null;
+        PublishInventory(null);
         try
         {
             Program.ModelRefreshEvent?.Invoke();
@@ -1253,6 +1343,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             throw new SwarmReadableErrorException($"{CloudProviderName} worker {slot.Worker.WorkerId} has no models. Check that its models are where the worker image looks for them.");
         }
+        if (slot.HasTemporaryModels)
+        {
+            throw new SwarmReadableErrorException("This worker has lease-local models. Discover again after its lease ends.");
+        }
         CommitModels(listing);
         Logs.Info($"[{CloudProviderName}] Discovered {listing.Values.Sum(m => m.Count)} model(s) on endpoint '{BaseConfig.EndpointId}'.");
     }
@@ -1301,7 +1395,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             ["kind"] = "serverless",
             ["status"] = Status.ToString(),
             ["endpoint"] = BaseConfig.EndpointId,
-            ["model_count"] = Models?.Values.Sum(l => l.Count) ?? 0,
+            ["model_count"] = discovered?.Values.Sum(l => l.Count) ?? 0,
             ["workers"] = Slots.Length,
             ["workers_starting"] = PendingAcquires,
             ["inventory_required"] = RequireInventory,

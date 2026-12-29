@@ -32,6 +32,9 @@ public class WorkerSlot
     /// <summary>Set once the slot is being removed, so no new work is handed to it.</summary>
     public volatile bool Removing;
 
+    /// <summary>Prepared files live for one lease. Never save this worker's listing as an endpoint inventory.</summary>
+    internal volatile bool HasTemporaryModels;
+
     /// <summary>The worker's own generating backends, as mirrored by the child. Empty until the mirror arrives.</summary>
     public IEnumerable<BackendHandler.T2IBackendData> Grandchildren
         => Child?.AbstractBackend is SwarmSwarmBackend swarm ? swarm.ControlledNonrealBackends.Values : [];
