@@ -204,13 +204,31 @@ public class ModelPreparationTests
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.True);
         ModelPreparation preparation = ModelPreparation.Current(session.ID);
-        preparation.Confirm(new OwnerBoundSwarmBackend(), [Model, Lora]);
+        Slot().Confirm(preparation, [Model, Lora]);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
-        preparation.Confirm(control, [Model, Lora with { Sha256 = new string('c', 64) }]);
+        slot.Confirm(preparation, [Model, Lora with { Sha256 = new string('c', 64) }]);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
-        preparation.Confirm(control, [Model, Lora]);
+        slot.Confirm(preparation, [Model, Lora]);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.True);
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.False);
+        root.PublishInventory(new() { ["Stable-Diffusion"] = [Model.Name], ["LoRA"] = [Lora.Name] });
+        OwnerBoundSwarmBackend second = new()
+        {
+            Parent = control, IsReal = false, LinkedRemoteBackendType = "test", Status = BackendStatus.RUNNING, Models = mirror.Models
+        };
+        second.BackendData = new() { ID = 4, Parent = control.BackendData, Backend = second };
+        control.ControlledNonrealBackends[4] = second.BackendData;
+        T2IParamInput unregistered = input.Clone();
+        Assert.That(T2IEngine.BackendMatcherFor(unregistered)(second.BackendData), Is.True);
+        Assert.That(slot.TryReservePreparation(next), Is.True);
+        Assert.That(T2IEngine.BackendMatcherFor(unregistered)(second.BackendData), Is.False);
+        Assert.That(T2IEngine.BackendMatcherFor(unregistered)(root.BackendData), Is.True);
+        Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
+        Assert.That(slot.Verified(preparation, input), Is.False);
+        slot.Confirm(new ModelPreparation(Guid.NewGuid().ToString("N"), [Model, Lora]), [Model, Lora]);
+        slot.ReleasePreparation();
+        Assert.That(T2IEngine.BackendMatcherFor(unregistered)(second.BackendData), Is.True);
+        Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
         await CloudBackendsWebAPI.CloudEndModelPreparation(session, Id);
         Assert.That(T2IEngine.BackendMatcherFor(input)(mirror.BackendData), Is.False);
         Assert.That(T2IEngine.BackendMatcherFor(input)(root.BackendData), Is.False);
@@ -248,6 +266,23 @@ public class ModelPreparationTests
     }
 
     static WorkerSlot Slot() => new() { ConnectUrl = "https://worker.invalid/", Worker = new() { Token = "worker-lease" } };
+
+    [Test]
+    public async Task PreparationReservesEveryMirrorAndReleasesLateDispatches()
+    {
+        WorkerSlot slot = Slot();
+        T2IParamInput owner = new(null);
+        T2IParamInput other = new(null);
+        Assert.That(slot.TryReservePreparation(owner), Is.True);
+        Assert.That(slot.TryReservePreparation(other), Is.False);
+        Assert.That(slot.ReservedForAnother(owner), Is.False);
+        Assert.That(slot.ReservedForAnother(other), Is.True);
+        Task waiting = slot.WhenReady(default);
+        Assert.That(waiting.IsCompleted, Is.False);
+        slot.ReleasePreparation();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.That(slot.ReservedForAnother(other), Is.False);
+    }
 
     [Test]
     public void RequiresAnAuthenticatedEncryptedLeaseBeforeSendingTheBatchId()

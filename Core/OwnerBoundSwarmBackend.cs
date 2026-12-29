@@ -28,10 +28,38 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
         return top;
     }
 
+    WorkerSlot Slot(CloudBackendBase root)
+    {
+        SwarmSwarmBackend control = TopControl();
+        return root.Slots.FirstOrDefault(s => ReferenceEquals(s.Child?.AbstractBackend, control));
+    }
+
+    // A core claim can race the matcher. Wait here too, before either SelectModel or a generation can touch the worker.
+    async Task WaitForModels(T2IParamInput input)
+    {
+        if (FindCloudRoot() is CloudBackendBase root && ModelPreparation.Enabled(root) && Slot(root) is WorkerSlot slot)
+        {
+            await slot.WhenReady(input?.InterruptToken ?? default);
+            if (input is not null && ModelPreparation.For(root, input) is ModelPreparation preparation
+                && (preparation.Cancel.IsCancellationRequested || !slot.Verified(preparation, input)))
+            {
+                throw new SwarmReadableErrorException("This worker's models changed while the generation was waiting.");
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override async Task<bool> LoadModel(T2IModel model, T2IParamInput input)
+    {
+        await WaitForModels(input);
+        return await base.LoadModel(model, input);
+    }
+
     /// <inheritdoc/>
     /// <remarks>Core routes generations straight here, never to the cloud backend that owns the worker, so this is the only place that can tell it work is happening and keep a serverless worker alive.</remarks>
     public override async Task<Image[]> Generate(T2IParamInput user_input)
     {
+        await WaitForModels(user_input);
         await (FindCloudRoot()?.OnChildGenerationStartingAsync(TopControl()) ?? Task.CompletedTask);
         return await base.Generate(user_input);
     }
@@ -39,6 +67,7 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
     /// <inheritdoc/>
     public override async Task GenerateLive(T2IParamInput user_input, string batchId, Action<object> takeOutput)
     {
+        await WaitForModels(user_input);
         await (FindCloudRoot()?.OnChildGenerationStartingAsync(TopControl()) ?? Task.CompletedTask);
         await base.GenerateLive(user_input, batchId, takeOutput);
     }
@@ -53,8 +82,13 @@ public class OwnerBoundSwarmBackend : SwarmSwarmBackend
             {
                 return false;
             }
+            WorkerSlot slot = ModelPreparation.Enabled(serverless) ? Slot(serverless) : null;
+            if (!matcherPreview && slot?.ReservedForAnother(input) == true)
+            {
+                return false;
+            }
             if (ModelPreparation.For(serverless, input) is ModelPreparation plan
-                && (plan.Cancel.IsCancellationRequested || (!matcherPreview && !plan.Verified(TopControl(), input))
+                && (plan.Cancel.IsCancellationRequested || (!matcherPreview && slot?.Verified(plan, input) != true)
                     || !ModelPreparation.Covers(ModelPreparation.Required(input), Models, null, true, out _)))
             {
                 return false;

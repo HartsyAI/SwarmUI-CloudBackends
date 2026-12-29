@@ -1,4 +1,5 @@
 using SwarmUI.Backends;
+using SwarmUI.Text2Image;
 
 namespace Hartsy.Extensions.CloudBackends.Core;
 
@@ -34,6 +35,42 @@ public class WorkerSlot
 
     /// <summary>Prepared files live for one lease. Never save this worker's listing as an endpoint inventory.</summary>
     internal volatile bool HasTemporaryModels;
+
+    sealed record Confirmation(object Batch, PreparationFile[] Files);
+    sealed record Reservation(T2IParamInput Owner, TaskCompletionSource Finished);
+    volatile Confirmation confirmed;
+    Reservation reservation;
+
+    // One filesystem is shared by all of this worker's mirrors. Close admission before the final busy check.
+    internal bool TryReservePreparation(T2IParamInput input)
+    {
+        Reservation next = new(input, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (Interlocked.CompareExchange(ref reservation, next, null) is not null)
+        {
+            return false;
+        }
+        if (Removing || InUse)
+        {
+            ReleasePreparation();
+            return false;
+        }
+        confirmed = null;
+        return true;
+    }
+
+    internal void ReleasePreparation() => Interlocked.Exchange(ref reservation, null)?.Finished.TrySetResult();
+
+    internal bool ReservedForAnother(T2IParamInput input) => Volatile.Read(ref reservation) is Reservation active && !ReferenceEquals(active.Owner, input);
+
+    internal Task WhenReady(CancellationToken cancel) => Volatile.Read(ref reservation)?.Finished.Task.WaitAsync(cancel) ?? Task.CompletedTask;
+
+    internal void Confirm(ModelPreparation batch, PreparationFile[] files) => confirmed = new(batch.Batch, files);
+
+    internal bool Verified(ModelPreparation batch, T2IParamInput input)
+    {
+        Confirmation current = confirmed;
+        return batch.Selected(input).All(file => current?.Batch == batch.Batch && current.Files.Contains(file));
+    }
 
     /// <summary>The worker's own generating backends, as mirrored by the child. Empty until the mirror arrives.</summary>
     public IEnumerable<BackendHandler.T2IBackendData> Grandchildren

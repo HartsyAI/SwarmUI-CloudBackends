@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using Hartsy.Extensions.CloudBackends.Providers.RunPod;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
-using SwarmUI.Backends;
 using SwarmUI.Text2Image;
 
 namespace Hartsy.Extensions.CloudBackends.Core;
@@ -64,7 +63,7 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
     internal CancellationToken Cancel => lifetime.Token;
     readonly object sync = new();
     readonly HashSet<string> requested = [];
-    readonly ConditionalWeakTable<SwarmSwarmBackend, PreparationFile[]> verified = new();
+    internal readonly object Batch = new();
     bool haveListing;
     long boundRequest;
     int pending;
@@ -126,15 +125,6 @@ internal sealed class ModelPreparation(string id, PreparationFile[] files, long 
     {
         (string Type, string Name)[] selected = [.. Required(input)];
         return [.. Files.Where(f => selected.Any(m => f.Matches(m.Type, m.Name)))];
-    }
-
-    // Inventory is name-only. A successful gateway verification is scoped to this batch and this one worker lease.
-    internal void Confirm(SwarmSwarmBackend worker, PreparationFile[] files) => verified.AddOrUpdate(worker, files);
-
-    internal bool Verified(SwarmSwarmBackend worker, T2IParamInput input)
-    {
-        verified.TryGetValue(worker, out PreparationFile[] confirmed);
-        return Selected(input).All(file => confirmed?.Contains(file) == true);
     }
 
     internal JObject Status()

@@ -252,9 +252,9 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             return false;
         }
-        if (preparation is not null && slots.Any(slot => slot.RunningGrandchildren.Any(d => CanPrepare(slot, d, input, preparation, out _))))
+        if (CanWaitForPreparation(slots, input, preparation))
         {
-            // At capacity the normal parent stands aside for warm children. Only the parent can prepare their missing files.
+            // The parent can wait for a worker-wide reservation even when the endpoint cannot start another worker.
             return true;
         }
         return !health.CoolingDown(Environment.TickCount64) && ShouldTakeRequest(slots.Length, pending, MaxWorkers, slots.Any(s => s.RunningGrandchildren.Any()));
@@ -335,6 +335,16 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             return false;
         }
         return data.Backend.IsValidForThisBackend(input);
+    }
+
+    static bool CanWaitForPreparation(WorkerSlot[] slots, T2IParamInput input, ModelPreparation preparation)
+    {
+        if (preparation is not null)
+        {
+            return slots.Any(s => s.RunningGrandchildren.Any(d => CanPrepare(s, d, input, preparation, out _)));
+        }
+        return slots.Any(s => s.ReservedForAnother(input) && s.RunningGrandchildren.Any(d =>
+            d.Backend is OwnerBoundSwarmBackend worker && CanServe(worker.WithPreparedModels([]), input)));
     }
 
     static bool CanPrepare(WorkerSlot slot, BackendHandler.T2IBackendData data, T2IParamInput input, ModelPreparation preparation, out PreparationFile[] missing)
@@ -680,8 +690,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     string RefusalReason(T2IParamInput input, ModelPreparation preparation)
     {
         BackendHandler.T2IBackendData[] idle = [.. Slots.SelectMany(s => s.RunningGrandchildren).Where(d => !d.CheckIsInUse)];
-        if (idle.Length == 0 || idle.Any(d => CanServe(d, input))
-            || (preparation is not null && Slots.Any(s => s.RunningGrandchildren.Any(d => CanPrepare(s, d, input, preparation, out _)))))
+        if (idle.Length == 0 || idle.Any(d => CanServe(d, input)) || CanWaitForPreparation(Slots, input, preparation))
         {
             return null;
         }
@@ -716,7 +725,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                     continue;
                 }
                 pick = slot.RunningGrandchildren.FirstOrDefault(d => !d.CheckIsInUse && CanPrepare(slot, d, input, preparation, out missing));
-                if (pick is not null)
+                if (pick is not null && slot.TryReservePreparation(input))
                 {
                     selected = slot;
                     claim = new T2IBackendAccess(pick);
@@ -739,7 +748,7 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
             {
                 SwarmSwarmBackend control = (SwarmSwarmBackend)selected.Child.AbstractBackend;
                 await control.ReviseRemoteDataList(true).WaitAsync(token);
-                preparation.Confirm(control, files);
+                selected.Confirm(preparation, files);
                 return selected.RunningGrandchildren.Contains(claim.Data) && CanServe(claim.Data, input);
             }
             await WorkerPreparation.RunAsync(WorkerPreparation.Client, selected, preparation, files, missing, RefreshAndMatch, cancel);
@@ -749,6 +758,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         {
             claim.Dispose();
             throw;
+        }
+        finally
+        {
+            selected.ReleasePreparation();
         }
     }
 
