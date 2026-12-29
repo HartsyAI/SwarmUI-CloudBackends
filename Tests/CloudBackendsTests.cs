@@ -826,3 +826,27 @@ public class SettingsDerivationTests
         Assert.That(CloudBackendsBackend.AdvancedFields.Where(f => !fields.Contains(f)), Is.Empty);
     }
 }
+
+[TestFixture]
+public class GenerationStartsTests
+{
+    [Test]
+    public void OnlyTheSessionWaitingOnAnUnfinishedLeaseSeesStartup()
+    {
+        CloudBackendBase.GenerationStarts starts = new();
+        TaskCompletionSource first = new();
+        TaskCompletionSource second = new();
+        starts.Track(first.Task, "a");
+        starts.Track(second.Task, "a");
+        Assert.That(starts.ForSession("a"), Is.True);
+        Assert.That(starts.ForSession("b"), Is.False);
+        first.SetResult();
+        Assert.That(starts.ForSession("a"), Is.True);
+        // An existing worker took the request while its spare lease was pending.
+        starts.Forget(second.Task);
+        Assert.That(starts.ForSession("a"), Is.False);
+        starts.Track(second.Task, "b");
+        second.SetCanceled();
+        Assert.That(starts.ForSession("b"), Is.False);
+    }
+}
