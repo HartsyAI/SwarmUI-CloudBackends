@@ -286,15 +286,18 @@ public static class CloudBackendsWebAPI
                     // instance: "instance_id", "instance_url", "child_backend_id"
                 }
             ],
-            "total": 1
+            "total": 1,
+            "session_worker_starting": false // this session has a generation awaiting its own new worker
         """)]
     public static Task<JObject> CloudGetStatus(Session session)
     {
-        JArray statuses = new(Program.Backends.RunningBackendsOfType<AbstractT2IBackend>()
+        ICloudBackend[] visible = Program.Backends.RunningBackendsOfType<AbstractT2IBackend>()
             .OfType<ICloudBackend>()
             .Where(b => b.OwnerUserId == session.User.UserID && HasBackendPermission(b, session))
-            .Select(b => b.GetStatusNet()));
-        return Task.FromResult(new JObject { ["backends"] = statuses, ["total"] = statuses.Count });
+            .ToArray();
+        JArray statuses = new(visible.Select(b => b.GetStatusNet()));
+        bool starting = visible.OfType<CloudBackendBase>().Any(b => b.Starts.ForSession(session.ID));
+        return Task.FromResult(new JObject { ["backends"] = statuses, ["total"] = statuses.Count, ["session_worker_starting"] = starting });
     }
 
     [API.APIDescription("Starts (or creates) the user's RunPod pod and attaches its Swarm backend. Returns once the pod's SwarmUI answers, which can take minutes.",

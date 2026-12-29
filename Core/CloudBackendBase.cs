@@ -94,6 +94,27 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
     /// <summary>Leases being acquired right now. Changed only under <see cref="ReserveLock"/>.</summary>
     int PendingAcquires = 0;
 
+    // A batch can start several leases for the same session. Discovery and spare leases
+    // have no generation waiting on them and must never light up a session's status.
+    internal sealed class GenerationStarts
+    {
+        readonly ConcurrentDictionary<Task, string> pending = new();
+
+        public void Track(Task lease, string sessionId)
+        {
+            if (!string.IsNullOrEmpty(sessionId) && !lease.IsCompleted)
+            {
+                pending.TryAdd(lease, sessionId);
+            }
+        }
+
+        public void Forget(Task lease) => pending.TryRemove(lease, out _);
+
+        public bool ForSession(string sessionId) => pending.Any(pair => pair.Value == sessionId && !pair.Key.IsCompleted);
+    }
+
+    internal readonly GenerationStarts Starts = new();
+
     /// <summary>Makes the capacity check and the reservation of a new lease one step, so two callers can never both take the last place.</summary>
     readonly object ReserveLock = new();
 
@@ -570,11 +591,13 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
                 if (acquiring is null && attaching is null && refusal is null && TryReserveLease(out IDisposable capacity, automatic ? rematch : null))
                 {
                     acquiring = AcquireSlotAsync(withdraw.Token, capacity);
+                    Starts.Track(acquiring, input.SourceSession?.ID);
                 }
                 else if (acquiring is not null && acquiring.IsCompleted)
                 {
                     try
                     {
+                        Starts.Forget(acquiring);
                         attaching = await acquiring;
                     }
                     catch (WorkerLimitReachedException ex)
@@ -593,6 +616,10 @@ public abstract class CloudBackendBase : AbstractT2IBackend, ICloudBackend
         }
         finally
         {
+            if (acquiring is not null)
+            {
+                Starts.Forget(acquiring);
+            }
             if (acquiring is not null && !acquiring.IsCompleted)
             {
                 withdraw.Cancel();
