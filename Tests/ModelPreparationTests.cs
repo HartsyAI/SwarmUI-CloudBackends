@@ -19,6 +19,18 @@ public class ModelPreparationTests
     static readonly PreparationFile Model = new("Diffusion-Models", "family/base.safetensors", new string('a', 64), 4000);
     static readonly PreparationFile Lora = new("LoRA", "portraits/ink.safetensors", new string('b', 64), 200);
 
+    [TestCase(null, 600)]
+    [TestCase("invalid", 600)]
+    [TestCase("14", 600)]
+    [TestCase("15", 15)]
+    [TestCase("840", 840)]
+    [TestCase("1200", 1200)]
+    [TestCase("1201", 600)]
+    public void PreparationTimeoutIsBoundedByTheRegistrationLifetime(string configured, int expected)
+    {
+        Assert.That(WorkerPreparation.ReadPreparationTimeout(configured), Is.EqualTo(TimeSpan.FromSeconds(expected)));
+    }
+
     [Test]
     public void AcceptsOnlyBoundedFileDescriptors()
     {

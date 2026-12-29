@@ -141,6 +141,8 @@ Generate a fresh random batch ID for every request. Keep it private, including i
 
 Success returns `{"accepted":true}`. Repeating an identical registration is safe. Registration alone starts no worker. Poll `CloudGetStatus` on the same session and match the returned ID. A registration remains in memory for up to 20 minutes or until explicitly ended.
 
+The controller waits up to 600 seconds for a worker to prepare files. For larger downloads, set `SWARMUI_PREPARE_TIMEOUT` in seconds on both the controller and the worker. The controller accepts 15 through 1200 and uses 600 for missing or invalid values. Restart the controller after changing it. A shorter caller deadline, cancellation, or expiration of the original registration still ends the wait. A longer wait can increase billed worker time.
+
 - `registered` means no worker has requested files.
 - `requested` means a lease was reserved or a warm worker needs files. Start filling the cache while the worker boots.
 - `preparing` means a worker is verifying or installing files. When present, `missing` lists the SHA-256 digests requested by workers in this batch. An empty array means all registered names are present and the worker is checking their contents. Check for newly reported digests on each poll.
